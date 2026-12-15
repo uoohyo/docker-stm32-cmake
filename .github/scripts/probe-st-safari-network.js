@@ -6,7 +6,7 @@ const readline = require('node:readline');
 const assert = require('node:assert/strict');
 const { parseVersionInfo, validateCredentialInput, validateCredentialForm,
   isTrustedNavigationUrl, pageRouteDiagnostic } = require('./st-download-links');
-const { readFlowSignals, wrongProductReturn } = require('./st-download-flow');
+const { readFlowSignals, wrongProductReturn, matchesDownloadTarget, expectedFilename } = require('./st-download-flow');
 
 const version = process.env.CUBECLT_VERSION;
 const username = process.env.ST_USERNAME;
@@ -107,14 +107,29 @@ async function main() {
     console.error('Submitting the validated ST form once with Safari MCP');
     submitted = true;
     await tool('page_interactions', { interactions: [{ type: 'click', node: controls[2], purpose: 'Submit the validated ST login form' }] });
-    const postDeadline = Date.now() + 90000;
+    const postDeadline = Date.now() + 120000;
+    let returnedToProduct = false;
     while (Date.now() < postDeadline) {
       const state = await snapshot();
       assert.ok(isTrustedNavigationUrl(state.url) && !wrongProductReturn(state.url, version), 'ST left the requested official flow');
       assert.ok(!state.signals.challenge && !state.signals.consent && !state.signals.accountAction, 'ST interaction is required');
       if (pageRouteDiagnostic(state.url).routeClass === 'product-page' && !state.signals.usernameInput && !state.signals.passwordInput) {
-        console.error('Safari returned to the product page; installer retrieval remains unverified');
-        await reportNetwork();
+        if (!returnedToProduct) console.error('Safari returned to the product page; waiting for official download initialization');
+        returnedToProduct = true;
+      }
+      const downloads = decode(await tool('list_network_requests', { filter: { url_substring: '/bin/st/s3-software-download' } })).requests;
+      if (downloads.length) {
+        assert.ok(downloads.every(item => matchesDownloadTarget(item.url, info.downloadUrl, version)), 'ST requested a different installer target');
+        console.error(JSON.stringify({ officialDownload: true, filename: expectedFilename(downloads[0].url), statuses: downloads.map(item => item.status) }));
+        // Keep the official browser transfer alive while observing completion.
+        const deadline = Date.now() + 20 * 60 * 1000;
+        while (Date.now() < deadline) {
+          const progress = decode(await tool('list_network_requests', { filter: { url_substring: '/bin/st/s3-software-download' } })).requests;
+          console.error(JSON.stringify({ downloadProgress: progress.map(item => ({ status: item.status, bytes: item.response_size_bytes, duration: item.duration_ms })) }));
+          if (progress.some(item => item.status >= 400)) throw new Error('ST installer transfer failed');
+          if (progress.some(item => item.response_size_bytes > 1024 * 1024 && item.duration_ms > 0)) break;
+          await pause(10000);
+        }
         return;
       }
       const report = decode(await tool('list_network_requests', { filter: { method: 'POST', url_substring: 'my.st.com/cas/login' } }));
