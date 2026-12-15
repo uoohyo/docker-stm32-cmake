@@ -3,15 +3,14 @@
  * Download STM32CubeCLT-Lnx installer using Puppeteer.
  *
  * Why Puppeteer: ST's download proxy requires an authenticated session established
- * via CAS SSO. Plain curl/fetch requests are blocked by ST's anti-bot layer.
- * Chrome's TLS fingerprint and header set pass through consistently.
+ * via CAS SSO and the official product page's asynchronous download flow.
  *
  * Flow:
  *   1. Fetch sw-versions-nli.html (direct navigation) to get the download path
  *      and CAS login URL for the requested version.
  *   2. Navigate to the CAS login URL (includes ?service= so the ticket is bound
  *      to www.st.com) and fill in credentials.
- *   3. After CAS redirects back to www.st.com, navigate to the download URL.
+ *   3. Preserve the version-bound return page and its official continuation.
  *   4. Capture the file via CDP download behavior; poll until stable.
  *
  * Required env vars: CUBECLT_VERSION, ST_USERNAME, ST_PASSWORD
@@ -24,6 +23,9 @@
 const puppeteer = require('puppeteer');
 const fs = require('fs');
 const path = require('path');
+const { parseVersionInfo, validateLoginUrl, authenticationRedirectError, validateRuntimeCasUrl, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic } = require('./st-download-links');
+
+const { stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, assertFlowState, waitForOfficialDownload } = require('./st-download-flow');
 
 const VERSION    = process.env.CUBECLT_VERSION;
 const USERNAME   = process.env.ST_USERNAME;
@@ -32,8 +34,6 @@ const OUTPUT_DIR = path.resolve(process.env.OUTPUT_DIR || '.');
 const MAX_RETRIES = 3;
 
 const ST_VERSIONS_URL = 'https://www.st.com/content/st_com/en/products/development-tools/software-development-tools/stm32-software-development-tools/stm32-ides/stm32cubeclt.sw-versions-nli.html';
-
-function esc(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 function launchBrowser() {
   return puppeteer.launch({
@@ -60,22 +60,10 @@ async function getVersionInfo(version) {
     await page.setExtraHTTPHeaders({ 'Referer': 'https://www.st.com/en/development-tools/stm32cubeclt.html' });
 
     const res = await page.goto(ST_VERSIONS_URL, { waitUntil: 'networkidle2', timeout: 120000 });
+    if (!res || res.status() >= 400) throw new Error(`ST version page unavailable: HTTP ${res ? res.status() : 'no-response'}`);
     const html = await res.text();
 
-    const dlMatch = html.match(
-      new RegExp(`data-download-path="(/bin/st/s3-software-download\\?s3url=publish/STM32CubeCLT-Lnx/${esc(version)}/[^"]+\\.sh\\.zip)"`, 'i')
-    );
-    if (!dlMatch) throw new Error(`Download path not found for ${version}`);
-
-    const casMatch = html.match(
-      new RegExp(`data-reg-required-link-path="(https://my\\.st\\.com/cas/login[^"]*product=STM32CubeCLT-Lnx\\.version=${esc(version)}[^"]*)"`, 'i')
-    );
-    if (!casMatch) throw new Error(`CAS login URL not found for ${version}`);
-
-    return {
-      downloadUrl: `https://www.st.com${dlMatch[1]}`,
-      casLoginUrl: casMatch[1].replace(/&amp;/g, '&'),
-    };
+    return parseVersionInfo(html, version);
   } finally {
     await browser.close();
   }
@@ -85,47 +73,53 @@ async function getVersionInfo(version) {
 // Step 2 + 3: authenticate via CAS, then download the file
 // ---------------------------------------------------------------------------
 async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
+  if (!validateLoginUrl(casLoginUrl, VERSION)) throw new Error('Invalid version-bound ST authentication entry point');
   const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
+    let trustedNavigation = true;
+    let flowFailure = null;
+    const installerFilename = expectedFilename(downloadUrl);
+    const rejectedNavigation = [];
+    const inspectNavigation = (value, source) => {
+      if (isTrustedNavigationUrl(value)) return;
+      trustedNavigation = false;
+      if (rejectedNavigation.length < 8) rejectedNavigation.push({ source, ...navigationOriginDiagnostic(value) });
+    };
+    page.on('framenavigated', frame => {
+      if (frame !== page.mainFrame() || frame.url() === 'about:blank') return;
+      inspectNavigation(frame.url(), 'committed');
+    });
+    page.on('response', response => {
+      const request = response.request();
+      if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+      for (const item of [...request.redirectChain(), request]) inspectNavigation(item.url(), 'http-chain');
+      const diagnostic = navigationResponseDiagnostic(response);
+      console.error(`  ST main-frame response: ${JSON.stringify(diagnostic)}`);
+      if ([401, 403].includes(diagnostic.status)) flowFailure = stopped(`ST navigation returned HTTP ${diagnostic.status}; authentication is not verified`);
+    });
+    // Refuse a wrong-version endpoint before any file request leaves the browser.
+    // Allow ST's own frontend to construct session parameters; never inspect or
+    // copy their values into Node, logs, or a manually assembled request.
+    await page.setRequestInterception(true);
+    page.on('request', request => {
+      const route = pageRouteDiagnostic(request.url());
+      if (request.isNavigationRequest() &&
+          route.routeClass === 'download-endpoint' && !matchesDownloadTarget(request.url(), downloadUrl)) {
+        flowFailure = stopped('ST attempted a different installer target; request blocked');
+        void request.abort().catch(() => {});
+      } else {
+        void request.continue().catch(() => {});
+      }
+    });
     // Hide headless Chrome indicators
     await page.evaluateOnNewDocument(() => {
       Object.defineProperty(navigator, 'webdriver', { get: () => false });
     });
     await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
 
-    // Navigate to CAS login (service= param ties the ticket to www.st.com)
-    // Use 'load' not 'networkidle2' — ST login page has persistent background
-    // requests that prevent networkidle2 from ever firing.
-    console.error('Navigating to CAS login...');
-    await page.goto(casLoginUrl, { waitUntil: 'load', timeout: 90000 });
-    console.error(`  URL: ${page.url()}`);
-
-    if (page.url().includes('my.st.com')) {
-      console.error('  Waiting for username input...');
-      await page.waitForSelector('input[name="username"]', { timeout: 30000 });
-      console.error('  Typing credentials...');
-      await page.click('input[name="username"]');
-      await page.type('input[name="username"]', USERNAME, { delay: 50 });
-      await page.click('input[name="password"]');
-      await page.type('input[name="password"]', PASSWORD, { delay: 50 });
-
-      console.error('  Submitting via Enter key...');
-      await Promise.all([
-        page.waitForNavigation({ waitUntil: 'load', timeout: 90000 }),
-        page.keyboard.press('Enter'),
-      ]);
-
-      console.error(`  After login URL: ${page.url()}`);
-      if (page.url().includes('my.st.com') || page.url().includes('cas/login')) {
-        throw new Error('Login failed — still on CAS page. Check ST credentials.');
-      }
-      console.error('  Login succeeded');
-    } else {
-      console.error('  Already authenticated');
-    }
-
-    // Set up Puppeteer CDP download to OUTPUT_DIR
+    // Register download handlers BEFORE opening a download URL, since ST
+    // may send the file immediately or redirect through its login service.
     if (!fs.existsSync(OUTPUT_DIR)) fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 
     const client = await page.createCDPSession();
@@ -137,26 +131,108 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
 
     let suggestedFilename = null;
     let downloadFailed = false;
-
-    client.on('Browser.downloadWillBegin', (e) => {
-      suggestedFilename = e.suggestedFilename;
-      console.error(`  Download started: ${suggestedFilename}`);
+    client.on('Browser.downloadWillBegin', (event) => {
+      if (event.suggestedFilename !== installerFilename) {
+        flowFailure = stopped('ST download filename does not match the requested installer; download canceled');
+        void client.send('Browser.cancelDownload', { guid: event.guid }).catch(() => {});
+        return;
+      }
+      suggestedFilename = installerFilename;
+      console.error('  Browser download started');
     });
-    client.on('Browser.downloadProgress', (e) => {
-      if (e.state === 'canceled') downloadFailed = true;
+    client.on('Browser.downloadProgress', (event) => {
+      if (event.state === 'canceled') downloadFailed = true;
     });
 
-    // Navigate to download URL (may not fully "load" — that's expected for a file)
-    console.error('Navigating to download URL...');
-    await page.goto(downloadUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+    // Credentials are entered only on a validated official CAS route.
+    const isCasPage = () => trustedNavigation && Boolean(validateRuntimeCasUrl(page.url(), casLoginUrl, VERSION));
+    const requireTrustedCredentialPage = async () => {
+      const forms = await page.evaluate(() => {
+        const username = document.querySelector('input[name="username"]');
+        const password = document.querySelector('input[name="password"]');
+        const first = username?.closest('form');
+        const second = password?.closest('form');
+        const submitters = first ? [...first.elements].filter(control => !control.disabled &&
+          ((control.tagName === 'BUTTON' && control.type === 'submit') ||
+           (control.tagName === 'INPUT' && ['submit', 'image'].includes(control.type)))) : [];
+        return {
+          action: first?.action || '', method: first?.method || '',
+          sameForm: Boolean(first && first === second),
+          usernamePresent: Boolean(username), passwordPresent: Boolean(password),
+          submitters: submitters.map(control => ({
+            action: control.hasAttribute('formaction') ? control.formAction : first.action,
+            method: control.hasAttribute('formmethod') ? control.formMethod : first.method,
+          })),
+        };
+      }).catch(() => ({ action: '', sameForm: false }));
+      if (!isCasPage() || !validateCredentialForm(forms, page.url(), casLoginUrl, VERSION)) {
+        const error = authenticationRedirectError(page.url(), forms.action, VERSION);
+        error.message += `; credentialGuard=${JSON.stringify(credentialGuardDiagnostic(forms, page.url(), casLoginUrl, VERSION, trustedNavigation))}; rejectedNavigation=${JSON.stringify(rejectedNavigation)}`;
+        throw error;
+      }
+    };
 
-    // Poll until the download file appears and stabilises
-    const deadline = Date.now() + 20 * 60 * 1000; // 20 min (increased to allow retry logic within 30-min job timeout)
-    while (!suggestedFilename && !downloadFailed && Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 2000));
+    // First try the version-specific CAS URL when provided, otherwise
+    // allow the official download endpoint to redirect to authentication.
+    console.error('Opening ST authentication/download URL...');
+    const authResponse = await page.goto(casLoginUrl || downloadUrl, {
+      waitUntil: 'domcontentloaded',
+      timeout: 90000,
+    }).catch(error => {
+      // Chromium aborts navigation when the response is a file download.
+      console.error(`  Initial navigation interrupted (${error.name}); waiting for download/form signals`);
+    });
+
+    if (authResponse) {
+      console.error(`  Authentication response: ${JSON.stringify(navigationResponseDiagnostic(authResponse))}`);
     }
-    if (downloadFailed) throw new Error('Download was canceled by the browser');
-    if (!suggestedFilename) throw new Error('Download did not start — check if the version is available');
+
+    if (flowFailure) throw flowFailure;
+
+    // If ST displays an intermediate page rather than redirecting, use an
+    // official CAS link offered by that page; never follow arbitrary hosts.
+    if (!suggestedFilename && !isCasPage()) {
+      const anchors = await page.evaluate(() =>
+        [...document.querySelectorAll('a[href]')].map(anchor => anchor.href)
+      ).catch(() => []);
+      const loginLink = anchors.map(value => validateLoginUrl(value, VERSION)).find(Boolean);
+      if (loginLink) {
+        console.error('Following ST login link from download page...');
+        await page.goto(loginLink, { waitUntil: 'domcontentloaded', timeout: 90000 });
+      }
+    }
+
+    if (isCasPage()) {
+      console.error('  Waiting for ST CAS username input...');
+      await page.waitForSelector('input[name="username"]', { timeout: 30000 });
+      // A redirect while waiting for the form must not bypass origin validation.
+      await requireTrustedCredentialPage();
+      console.error('  Entering ST credentials on validated CAS page...');
+      await page.type('input[name="username"]', USERNAME, { delay: 50 });
+      await requireTrustedCredentialPage();
+      await page.type('input[name="password"]', PASSWORD, { delay: 50 });
+      await requireTrustedCredentialPage();
+      const [submissionResponse] = await Promise.all([
+        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {
+          throw stopped('ST login submission did not complete navigation; authentication is not verified, no automatic retry');
+        }),
+        page.keyboard.press('Enter'),
+      ]);
+      console.error(`  Login submission navigation: ${JSON.stringify(submissionResponse ? navigationResponseDiagnostic(submissionResponse) : { status: null })}`);
+      console.error('  Login form submitted; navigation completed (authentication not yet verified)');
+    }
+
+    console.error('Waiting for the official version-bound ST download flow (up to 120s)...');
+    const currentFlowState = () => ({
+      filename: suggestedFilename,
+      failure: flowFailure || (downloadFailed ? stopped('Download was canceled by the browser') : null),
+      trustedNavigation,
+    });
+    suggestedFilename = await waitForOfficialDownload(page, currentFlowState, { version: VERSION });
+
+    // Once the browser has started downloading, allow enough time for the
+    // large STM32CubeCLT ZIP to be transferred and verified.
+    const deadline = Date.now() + 20 * 60 * 1000;
 
     const outFile = path.join(OUTPUT_DIR, suggestedFilename);
     let prevSize = -1, stable = 0;
@@ -164,25 +240,28 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
     const CHECK_INTERVAL = 5000;    // 5 seconds between checks
     while (stable < STABLE_CHECKS && Date.now() < deadline) {
       await new Promise(r => setTimeout(r, CHECK_INTERVAL));
+      assertFlowState(page, currentFlowState(), VERSION);
       const sz = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
       if (sz > 0 && sz === prevSize) { stable++; } else { stable = 0; prevSize = sz; }
       if (sz > 0) console.error(`  ${Math.round(sz / 1024 / 1024)} MB downloaded...`);
     }
 
+    assertFlowState(page, currentFlowState(), VERSION);
     const finalSize = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
     if (finalSize < 1024 * 1024) throw new Error(`File too small (${finalSize} bytes) — likely an error page`);
 
     // Verify ZIP integrity to catch corrupted/incomplete downloads
     console.error('Verifying ZIP integrity...');
-    const { execSync } = require('child_process');
+    const { execFileSync } = require('child_process');
     try {
-      execSync(`unzip -t "${outFile}"`, { stdio: 'pipe' });
+      execFileSync('unzip', ['-t', outFile], { stdio: 'pipe' });
       console.error('✓ ZIP integrity check passed');
     } catch (err) {
       throw new Error(`Corrupted ZIP file: ${err.message}`);
     }
 
-    console.error(`Download complete: ${outFile} (${Math.round(finalSize / 1024 / 1024)} MB)`);
+    assertFlowState(page, currentFlowState(), VERSION);
+    console.error(`Download complete (${Math.round(finalSize / 1024 / 1024)} MB)`);
     console.log(outFile); // stdout: path for calling scripts
     return outFile;
   } finally {
@@ -205,17 +284,18 @@ async function main() {
     try {
       console.error(`\n[Attempt ${attempt}/${MAX_RETRIES}]`);
       const info = await getVersionInfo(VERSION);
-      console.error(`Download URL: ${info.downloadUrl}`);
+      console.error(`Download endpoint: ${JSON.stringify(pageRouteDiagnostic(info.downloadUrl))}`);
       const outFile = await downloadWithAuth(info);
 
       // Final verification in retry loop (redundant with downloadWithAuth, but ensures robustness)
-      const { execSync } = require('child_process');
-      execSync(`unzip -t "${outFile}"`, { stdio: 'pipe' });
+      const { execFileSync } = require('child_process');
+      execFileSync('unzip', ['-t', outFile], { stdio: 'pipe' });
       console.error('✓ Download and verification successful');
       return;
     } catch (e) {
       lastError = e;
       console.error(`[Attempt ${attempt}] Failed: ${e.message}`);
+      if (e.nonRetryable) break;
       if (attempt < MAX_RETRIES) {
         const delay = attempt * 15000;
         console.error(`Retrying in ${delay / 1000}s...`);

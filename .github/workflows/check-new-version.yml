@@ -1,6 +1,10 @@
 name: Check for New STM32CubeCLT Version
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/check-new-version.yml'
   schedule:
     # Run every Sunday at 00:00 UTC
     - cron: '0 0 * * 0'
@@ -54,14 +58,15 @@ jobs:
           node-version: '22'
 
       - name: Install scraper dependencies
-        run: npm ci --prefix .github/scripts
+        run: bash .github/scripts/install-browser.sh
 
       - name: Get all versions from ST
         id: st-versions
         run: |
           echo "Fetching all versions from ST website..."
           ALL_VERSIONS=$(bash .github/scripts/parse-versions.sh)
-          LATEST_VERSION=$(echo "$ALL_VERSIONS" | jq -r '.[0].version')
+          printf '%s\n' "$ALL_VERSIONS" > /tmp/discovered-versions.json
+          LATEST_VERSION=$(python3 .github/scripts/version-metadata.py latest /tmp/discovered-versions.json)
 
           DELIMITER=$(openssl rand -hex 8)
           { echo "versions<<${DELIMITER}"; echo "${ALL_VERSIONS}"; echo "${DELIMITER}"; } >> $GITHUB_OUTPUT
@@ -72,29 +77,27 @@ jobs:
       - name: Get existing versions from Docker Hub
         id: hub-versions
         run: |
+          set -euo pipefail
           echo "Fetching existing tags from Docker Hub..."
 
-          # Get all tags from Docker Hub (handle API errors gracefully)
-          RESPONSE=$(curl -s "https://hub.docker.com/v2/repositories/uoohyo/stm32-cmake/tags?page_size=100")
+          # Fetch every page. Fail closed if Docker Hub is unavailable,
+          # rather than accidentally rebuilding every existing version.
+          TAGS_FILE=$(mktemp)
+          NEXT_URL="https://hub.docker.com/v2/repositories/uoohyo/stm32-cmake/tags?page_size=100"
+          while [ -n "$NEXT_URL" ]; do
+            RESPONSE=$(curl -fsSL --retry 3 --retry-delay 2 "$NEXT_URL")
+            echo "$RESPONSE" | jq -e '.results | type == "array"' > /dev/null
+            echo "$RESPONSE" | jq -r '.results[].name' \
+              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' >> "$TAGS_FILE" || true
+            NEXT_URL=$(echo "$RESPONSE" | jq -r '.next // empty')
+          done
 
-          # Check if repository exists (API returns error object if not found)
-          if echo "$RESPONSE" | jq -e '.message' > /dev/null 2>&1; then
-            echo "Repository not found or API error: $(echo "$RESPONSE" | jq -r '.message')"
-            echo "tags=[]" >> $GITHUB_OUTPUT
-          else
-            # Extract version tags
-            TAGS=$(echo "$RESPONSE" | jq -r '.results[].name' 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || echo "")
-
-            if [ -z "$TAGS" ]; then
-              echo "No existing version tags found on Docker Hub"
-              echo "tags=[]" >> $GITHUB_OUTPUT
-            else
-              # Convert to JSON array
-              TAGS_JSON=$(echo "$TAGS" | jq -R . | jq -s .)
-              echo "tags=${TAGS_JSON}" >> $GITHUB_OUTPUT
-              echo "Existing Docker Hub versions: $(echo "$TAGS_JSON" | jq '. | length')"
-            fi
-          fi
+          # Outputs must be a single line unless the multiline delimiter
+          # syntax is used. jq -c prevents "Invalid format" errors.
+          TAGS_JSON=$(sort -u "$TAGS_FILE" | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "tags=$TAGS_JSON" >> "$GITHUB_OUTPUT"
+          echo "Existing Docker Hub versions: $(echo "$TAGS_JSON" | jq 'length')"
+          rm -f "$TAGS_FILE"
 
       - name: Find missing versions
         id: missing-versions
@@ -119,7 +122,7 @@ jobs:
           fi
 
       - name: Trigger build for missing versions
-        if: steps.missing-versions.outputs.count > 0
+        if: github.event_name != 'push' && steps.missing-versions.outputs.count > 0 && vars.ST_AUTO_BUILD_NEW_VERSIONS == 'true'
         uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -137,14 +140,14 @@ jobs:
               ref: 'main',
               inputs: {
                 versions: JSON.stringify(missingVersions),
-                push_to_registry: 'true'
+                push_to_registry: 'false'
               }
             });
 
             console.log(`Build triggered successfully`);
 
       - name: Create issue for new versions
-        if: steps.missing-versions.outputs.count > 0
+        if: github.event_name != 'push' && steps.missing-versions.outputs.count > 0
         id: create-issue
         uses: actions/github-script@v9
         with:
@@ -155,13 +158,22 @@ jobs:
             const count = missingVersions.length;
 
             const versionList = missingVersions.map(v => `- ${v.version}`).join('\n');
+            const title = `New STM32CubeCLT versions: ${missingVersions.map(v => v.version).join(', ')}`;
+            const existing = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner, repo: context.repo.repo,
+              state: 'open', labels: 'new-version', per_page: 100
+            });
+            if (existing.some(issue => issue.title === title)) {
+              console.log(`Version issue already open: ${title}`);
+              return;
+            }
 
             const issue = await github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              title: `New STM32CubeCLT versions detected: ${count} version(s)`,
-              body: `**${count} new STM32CubeCLT version(s)** have been detected and are being built automatically.\n\n## Missing versions:\n${versionList}\n\n## Latest version:\n**${latestVersion}**\n\n## Status:\n🔨 Building...\n\n## Links:\n- [ST Download Page](https://www.st.com/en/development-tools/stm32cubeclt.html)\n- [Build Workflow](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/workflows/build-all-versions.yml)\n\n**Note:** ST account credentials are required for building. Make sure \`ST_USERNAME\` and \`ST_PASSWORD\` secrets are up to date.\n\nThis issue was created automatically by the weekly version check workflow.`,
-              labels: ['automation', 'new-version', 'building']
+              title,
+              body: `**${count} new STM32CubeCLT version(s)** have been detected. Automatic builds are opt-in while ST download authentication is under repair.\n\n## Missing versions:\n${versionList}\n\n## Latest version:\n**${latestVersion}**\n\n## Status:\n⏳ Awaiting verified installer or enabled automatic build.\n\n## Links:\n- [ST Download Page](https://www.st.com/en/development-tools/stm32cubeclt.html)\n- [Build Workflow](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/workflows/build-all-versions.yml)\n\n**Note:** ST account credentials are required for building. Make sure \`ST_USERNAME\` and \`ST_PASSWORD\` secrets are up to date.\n\nThis issue was created automatically by the weekly version check workflow.`,
+              labels: ['automation', 'new-version']
             });
 
             console.log(`Issue created: #${issue.data.number}`);
