@@ -166,6 +166,17 @@ function authenticationRedirectError(location, formAction, version) {
   return error;
 }
 
+function linuxInstallerPaths(html) {
+  return [...html.matchAll(/data-download-path=(["'])(.*?)\1/gi)].map(match => {
+    try {
+      const url = new URL(match[2].replace(/&amp;/g, '&'), 'https://www.st.com');
+      if (url.origin !== 'https://www.st.com' || url.pathname !== '/bin/st/s3-software-download') return null;
+      const resource = url.searchParams.get('s3url');
+      return /^publish\/STM32CubeCLT-Lnx\/[A-Za-z0-9_./-]+$/.test(resource) ? resource : null;
+    } catch { return null; }
+  }).filter(Boolean);
+}
+
 function parseVersionInfo(html, version) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid STM32CubeCLT version');
   const downloadPaths = [...html.matchAll(/data-download-path=(["'])(.*?)\1/gi)];
@@ -183,4 +194,4 @@ function parseVersionInfo(html, version) {
   return { downloadUrl: `https://www.st.com${target}`, casLoginUrl: candidates[0] };
 }
 
-module.exports = { validateLoginUrl, parseVersionInfo, sanitizedLocation, authenticationRedirectError, loginUrlRejectionReason, serviceOriginDiagnostic, validateRuntimeCasUrl, validateCredentialFormAction, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic, responseDiagnostic, postSubmissionBlocked };
+module.exports = { linuxInstallerPaths, validateLoginUrl, parseVersionInfo, sanitizedLocation, authenticationRedirectError, loginUrlRejectionReason, serviceOriginDiagnostic, validateRuntimeCasUrl, validateCredentialFormAction, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic, responseDiagnostic, postSubmissionBlocked };
