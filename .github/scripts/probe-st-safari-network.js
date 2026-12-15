@@ -112,7 +112,10 @@ async function main() {
     while (Date.now() < postDeadline) {
       const state = await snapshot();
       assert.ok(isTrustedNavigationUrl(state.url) && !wrongProductReturn(state.url, version), 'ST left the requested official flow');
-      assert.ok(!state.signals.challenge && !state.signals.consent && !state.signals.accountAction, 'ST interaction is required');
+      if (state.signals.challenge || state.signals.consent || state.signals.accountAction) {
+        console.error(JSON.stringify({ ...pageRouteDiagnostic(state.url), signals: state.signals }));
+        throw new Error('ST interaction is required');
+      }
       if (pageRouteDiagnostic(state.url).routeClass === 'product-page' && !state.signals.usernameInput && !state.signals.passwordInput) {
         if (!returnedToProduct) console.error('Safari returned to the product page; waiting for official download initialization');
         returnedToProduct = true;
