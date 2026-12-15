@@ -55,12 +55,12 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(len(readme.splitlines()), 6)
         self.assertIn("v1.7.0", readme.splitlines()[0])
 
-    def test_workflow_refreshes_after_discovery_without_closing_build_issues(self):
+    def test_workflow_refreshes_after_discovery_with_targeted_issue_reconciliation(self):
         workflow = (ROOT / ".github/workflows/update-documentation.yml").read_text()
         self.assertIn('"Check for New STM32CubeCLT Version"', workflow)
         self.assertIn("head_branch == 'main'", workflow)
         self.assertNotIn("Close building issue", workflow)
-        self.assertNotIn("issues: write", workflow)
+        self.assertIn("version-issues.cjs", workflow)
 
 
 if __name__ == "__main__":
