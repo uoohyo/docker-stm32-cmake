@@ -202,6 +202,21 @@ test('footer license or CAPTCHA mentions are diagnostic only, not pending intera
 });
 
 const { matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, wrongProductReturn } = require('../.github/scripts/st-download-flow');
+test('retained official download event binds a transient transfer to its version and target', () => {
+  const { readDownloadEvent } = require('../.github/scripts/st-download-flow');
+  const vm = require('node:vm');
+  const read = event => vm.runInNewContext(`(${readDownloadEvent})()`, {
+    window: { STFED: { getSoftware: { _state: { dlEvents: { start: event } } } } },
+    location: { href: 'https://www.st.com/en/development-tools/stm32cubeclt.html' }, URL,
+  });
+  assert.equal(read({}), null);
+  const event = read({ downloadPath: download, version });
+  assert.equal(event.version, version);
+  assert.equal(event.url, `https://www.st.com${download}`);
+  assert.ok(matchesDownloadTarget(event.url, null, event.version));
+  assert.equal(matchesDownloadTarget(read({ downloadPath: 'https://evil.example/file.zip', version }).url, null, version), false);
+  assert.equal(matchesDownloadTarget(event.url, null, '1.23.0'), false);
+});
 test('encrypted metadata allows only the requested official Linux installer after frontend resolution', () => {
   const target = `https://www.st.com${download}`;
   assert.ok(matchesDownloadTarget(`${target}&token=private`, null, version));

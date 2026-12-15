@@ -10,7 +10,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { parseVersionInfo, validateCredentialInput, validateCredentialForm,
   isTrustedNavigationUrl, pageRouteDiagnostic } = require('./st-download-links');
-const { readFlowSignals, wrongProductReturn, matchesDownloadTarget, expectedFilename } = require('./st-download-flow');
+const { readFlowSignals, readDownloadEvent, wrongProductReturn, matchesDownloadTarget, expectedFilename } = require('./st-download-flow');
 
 const version = process.env.CUBECLT_VERSION;
 const username = process.env.ST_USERNAME;
@@ -174,6 +174,11 @@ async function main() {
       }
       const frames = await evaluate(`return [...document.querySelectorAll('iframe[src]')].map(frame => frame.src);`);
       for (const url of frames) if (pageRouteDiagnostic(url).routeClass === 'download-endpoint') downloads.push({ url });
+      const event = await evaluate(`return (${readDownloadEvent})();`);
+      if (event) {
+        assert.equal(event.version, version, 'ST announced a different installer version');
+        downloads.push({ url: event.url });
+      }
       if (downloads.length) {
         assert.ok(downloads.every(item => matchesDownloadTarget(item.url, info.downloadUrl, version)), 'ST requested a different installer target');
         assert.ok(downloads.every(item => !item.status || item.status < 400), 'ST rejected the installer download');

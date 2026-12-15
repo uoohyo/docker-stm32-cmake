@@ -49,6 +49,14 @@ function wrongProductReturn(location, version) {
   } catch { return false; }
 }
 
+function readDownloadEvent() {
+  // ST retains the announced transfer after its temporary iframe disappears.
+  const event = window.STFED?.getSoftware?._state?.dlEvents?.start;
+  if (typeof event?.downloadPath !== 'string' || !event.downloadPath || typeof event.version !== 'string') return null;
+  try { return { url: new URL(event.downloadPath, location.href).href, version: event.version }; }
+  catch { return null; }
+}
+
 // Runs in the page and returns booleans only. Visible controls/dialogs, not
 // footer mentions of licenses or CAPTCHA, indicate an outstanding interaction.
 function readFlowSignals() {
@@ -99,4 +107,4 @@ async function waitForOfficialDownload(page, state, { version, timeout = 120000,
   throw stopped('Official ST download did not start within the frontend initialization window; no bare URL fallback or automatic login retry');
 }
 
-module.exports = { stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, wrongProductReturn, readFlowSignals, assertFlowState, waitForOfficialDownload };
+module.exports = { readDownloadEvent, stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, wrongProductReturn, readFlowSignals, assertFlowState, waitForOfficialDownload };
