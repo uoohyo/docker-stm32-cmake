@@ -97,6 +97,18 @@ async function main() {
     }
     const state = await snapshot();
     console.error(JSON.stringify({ ...pageRouteDiagnostic(state.url), signals: state.signals }));
+    const errorPage = await evaluate(`
+      const text = document.body?.innerText || '';
+      return {
+        accessDenied: /access denied/i.test(text), forbidden: /forbidden/i.test(text),
+        http403: /(?:HTTP|Error|Status)[ :_-]*403/i.test(text),
+        invalidCredentials: /invalid (?:username or password|credentials)|incorrect (?:username or password|password)/i.test(text),
+        accountLocked: /account (?:is )?locked/i.test(text),
+        serviceUnavailable: /service unavailable|bad gateway|gateway timeout/i.test(text),
+        bodyEmpty: text.trim().length === 0,
+        status: performance.getEntriesByType('navigation')[0]?.responseStatus || null,
+      };`);
+    console.error(JSON.stringify({ errorPage }));
     throw new Error('Safari did not complete the login return within 90 seconds; no automatic retry');
   } finally {
     if (session) await command('DELETE', '').catch(() => {});
