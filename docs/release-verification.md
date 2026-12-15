@@ -10,7 +10,7 @@ Automatic version discovery dispatches a build with publication enabled for miss
 
 Automatic discovery continues to skip existing toolchain tags. Explicit rebuild controls are not proof that a source fix reached an existing image. Record the source revision and digest for every release, and do not mark an issue deployed until the intended version has been rebuilt and verified.
 
-The maintainer selected updates to currently published version tags rather than a new additive tag scheme. Use `existing_versions_only=true` to intersect selected/discovered toolchains with the complete registry inventory; this excludes unpublished versions such as STM32CubeCLT 1.22.0. Start with a small explicit version selection, verify its pull/sample checks, then expand the batch.
+The maintainer selected updates to currently published version tags rather than a new additive tag scheme. Use `existing_versions_only=true` to intersect selected/discovered toolchains with the complete registry inventory; this excludes unpublished versions. Start with a small explicit version selection, verify its pull/sample checks, then expand the batch.
 
 Before overwriting an existing image, the publication script records its previous registry digest and the tested proposed image ID in a rollback ledger. A failed lookup prevents the push. The ledger is retained separately even if publication or verification fails; successful receipts record the new digest/source revision. A rollback should restore the recorded digest after confirming the exact target; it must not rebuild old source and assume equivalence. Existing component-selectable runtime installation remains unchanged. Publication must be verified separately from source changes.
 
