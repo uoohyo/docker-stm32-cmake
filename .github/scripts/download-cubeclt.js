@@ -23,7 +23,7 @@
 const puppeteer = require('puppeteer');
 const fs = require('fs');
 const path = require('path');
-const { parseVersionInfo, validateLoginUrl, authenticationRedirectError, validateRuntimeCasUrl, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic } = require('./st-download-links');
+const { validateCredentialInput, parseVersionInfo, validateLoginUrl, authenticationRedirectError, validateRuntimeCasUrl, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic } = require('./st-download-links');
 
 const { stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, readFlowSignals, assertFlowState, waitForOfficialDownload } = require('./st-download-flow');
 
@@ -78,6 +78,7 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
     const page = await browser.newPage();
     let trustedNavigation = true;
     let flowFailure = null;
+    let loginRequestStarted = false;
     let installerFilename = downloadUrl ? expectedFilename(downloadUrl) : null;
     const rejectedNavigation = [];
     const inspectNavigation = (value, source) => {
@@ -91,7 +92,15 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
     });
     page.on('response', response => {
       const request = response.request();
-      if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+      if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) {
+        const route = pageRouteDiagnostic(request.url());
+        if (request.method() === 'POST' && route.origin === 'https://my.st.com' && route.routeClass === 'cas-login') {
+          const diagnostic = navigationResponseDiagnostic(response);
+          console.error(`  ST asynchronous login response: ${JSON.stringify(diagnostic)}`);
+          if ([401, 403].includes(diagnostic.status)) flowFailure = stopped(`ST login returned HTTP ${diagnostic.status}; authentication is not verified`);
+        }
+        return;
+      }
       for (const item of [...request.redirectChain(), request]) inspectNavigation(item.url(), 'http-chain');
       const diagnostic = navigationResponseDiagnostic(response);
       console.error(`  ST main-frame response: ${JSON.stringify(diagnostic)}`);
@@ -103,6 +112,10 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
     await page.setRequestInterception(true);
     page.on('request', request => {
       const route = pageRouteDiagnostic(request.url());
+      if (request.method() === 'POST' && route.origin === 'https://my.st.com' && route.routeClass === 'cas-login') {
+        loginRequestStarted = true;
+        console.error(`  ST login request started: navigation=${request.isNavigationRequest()}`);
+      }
       if (request.isNavigationRequest() && route.routeClass === 'download-endpoint') {
         if (!matchesDownloadTarget(request.url(), downloadUrl, VERSION) ||
             (installerFilename && expectedFilename(request.url()) !== installerFilename)) {
@@ -197,7 +210,7 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
       await requireTrustedCredentialPage();
       const [submissionResponse] = await Promise.all([
         page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 90000 }).catch(() => {
-          throw stopped('ST login submission did not complete navigation; authentication is not verified, no automatic retry');
+          throw stopped(`ST login submission did not complete navigation; requestStarted=${loginRequestStarted}; authentication is not verified, no automatic retry`);
         }),
         page.click('#loginSubmit'),
       ]);
@@ -272,6 +285,9 @@ async function main() {
   if (!VERSION || !USERNAME || !PASSWORD) {
     console.error('Required env vars: CUBECLT_VERSION, ST_USERNAME, ST_PASSWORD');
     process.exit(1);
+  }
+  if (!validateCredentialInput(USERNAME, PASSWORD)) {
+    throw stopped('ST_USERNAME must be the myST email address without whitespace and ST_PASSWORD must be nonempty');
   }
   console.error(`Downloading STM32CubeCLT-Lnx ${VERSION} to ${OUTPUT_DIR}`);
 

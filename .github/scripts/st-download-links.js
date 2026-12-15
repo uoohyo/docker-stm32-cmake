@@ -4,6 +4,11 @@ const LOGIN_HOSTS = new Set(['www.st.com', 'my.st.com']);
 // Observed official redirect bridge only; never a credential-entry origin.
 const NAVIGATION_HOSTS = new Set([...LOGIN_HOSTS, 'sso.st.com']);
 
+function validateCredentialInput(username, password) {
+  return typeof username === 'string' && /^[^\s@]+@[^\s@]+$/.test(username) &&
+    typeof password === 'string' && password.length > 0;
+}
+
 function validateLoginUrl(value, version, allowMissingService = false) {
   try {
     const url = new URL(value.replace(/&amp;/g, '&'), 'https://www.st.com');
@@ -207,4 +212,4 @@ function parseVersionInfo(html, version) {
   return { downloadUrl: `https://www.st.com${target}`, casLoginUrl: candidates[0] };
 }
 
-module.exports = { linuxInstallerPaths, validateLoginUrl, parseVersionInfo, sanitizedLocation, authenticationRedirectError, loginUrlRejectionReason, serviceOriginDiagnostic, validateRuntimeCasUrl, validateCredentialFormAction, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic, responseDiagnostic, postSubmissionBlocked };
+module.exports = { validateCredentialInput, linuxInstallerPaths, validateLoginUrl, parseVersionInfo, sanitizedLocation, authenticationRedirectError, loginUrlRejectionReason, serviceOriginDiagnostic, validateRuntimeCasUrl, validateCredentialFormAction, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic, responseDiagnostic, postSubmissionBlocked };

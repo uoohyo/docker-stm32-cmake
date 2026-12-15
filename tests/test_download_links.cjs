@@ -7,6 +7,15 @@ const login = host => `https://${host}/cas/login?lang=en&service=${encodeURIComp
 const download = `/bin/st/s3-software-download?s3url=publish/STM32CubeCLT-Lnx/${version}/en/stm32cubeclt_${version}-Lin-x86_64.sh.zip`;
 const html = url => `<a data-download-path="${download}" data-reg-required-link-path="${url.replaceAll('&', '&amp;')}">Download</a>`;
 
+test('credential input requires an email login without modifying password characters', () => {
+  const { validateCredentialInput } = require('../.github/scripts/st-download-links');
+  assert.ok(validateCredentialInput('user@example.com', ' password with spaces '));
+  for (const username of [undefined, '', 'account-name', ' user@example.com', 'user@example.com\n']) {
+    assert.equal(validateCredentialInput(username, 'fixture-password'), false);
+  }
+  assert.equal(validateCredentialInput('user@example.com', ''), false);
+});
+
 test('accepts the current official www.st.com CAS host and historical my.st.com host', () => {
   for (const host of ['www.st.com', 'my.st.com']) {
     const info = parseVersionInfo(html(login(host)), version);
