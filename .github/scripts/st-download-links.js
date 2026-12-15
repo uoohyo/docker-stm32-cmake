@@ -183,6 +183,11 @@ function parseVersionInfo(html, version) {
   const prefix = `/bin/st/s3-software-download?s3url=publish/STM32CubeCLT-Lnx/${version}/`;
   const target = downloadPaths.map(match => match[2].replace(/&amp;/g, '&'))
     .find(value => value.startsWith(prefix) && value.endsWith('.sh.zip') && !/[\s#]/.test(value));
+  const encryptedRow = [...html.matchAll(/<[^>]*\bdata-reg-required-link-path=(["'])(.*?)\1[^>]*>/gi)]
+    .find(match => validateLoginUrl(match[2], version) && /\bdata-dl-path-encrypted=(["'])[^"']+\1/i.test(match[0]));
+  if (!target && encryptedRow) {
+    return { downloadUrl: null, casLoginUrl: validateLoginUrl(encryptedRow[2], version) };
+  }
   if (!target) {
     const rows = [...html.matchAll(/<[^>]*\bdata-reg-required-link-path=(["'])(.*?)\1[^>]*>/gi)]
       .filter(match => validateLoginUrl(match[2], version))

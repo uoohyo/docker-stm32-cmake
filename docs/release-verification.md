@@ -23,6 +23,8 @@ Before overwriting an existing image, the publication script records its previou
 
 ## STM32CubeCLT 1.22.0 recovery prerequisites
 
+The automatic downloader uses the installed Chrome browser with a visible window and requires a desktop display on the self-hosted runner. It does not reuse a personal browser profile. For encrypted installer metadata, ST's authenticated frontend resolves the download URL; the downloader accepts only the requested Linux version's official ZIP endpoint and verifies the resulting filename and archive.
+
 Use the authorized automatic downloader or, if needed, an optional official Linux x86_64 ZIP cache. Confirm permission for installation, transfer through a GitHub Actions artifact to the hosted build runner, and any intended image distribution. Optional cache path: `<CUBECLT_INSTALLER_CACHE_DIR>/1.22.0/stm32cubeclt_1.22.0-Lin-x86_64.sh.zip`. The current installer invokes the vendor's license-acceptance option. Supplying a cache file is not itself proof of permission to accept terms or redistribute it.
 
 This branch preserves PR #44 and corrects a newly confirmed parser defect: the official page exposes www.st.com/cas/login links, while the old code accepted only my.st.com. Both official HTTPS CAS hosts now use strict route/service/version validation. Unauthenticated HTTP access may still be rejected; parser success is not authenticated download success. Missing v1.22 Action/sample coverage is an upstream deployment consequence, not a reason to generate tags for an unavailable image. No authenticated download, installer upload, license acceptance, or registry deployment was performed while developing these fixes.

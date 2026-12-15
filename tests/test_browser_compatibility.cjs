@@ -102,7 +102,7 @@ test('official continuation survives SSO hops and asynchronous initialization wi
       requests.push(url);
       if (url === 'https://sso.st.com/fixture') return void request.respond({ status: 200, contentType: 'text/html', body: `<script>setTimeout(() => location.href=${JSON.stringify(product)}, 200)</script>` });
       if (url === product) return void request.respond({ status: 200, contentType: 'text/html', body: `<footer>License agreement and CAPTCHA documentation</footer><script>setTimeout(() => { window.endLoadingSoftware=true; location.href=${JSON.stringify(`${target}&token=synthetic-fixture`)}; }, 1800)</script>` });
-      if (matchesDownloadTarget(url, target) && new URL(url).searchParams.has('token')) return void request.respond({ status: 200, headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${filename}"` }, body: 'synthetic fixture only' });
+      if (matchesDownloadTarget(url, null, version) && new URL(url).searchParams.has('token')) return void request.respond({ status: 200, headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${filename}"` }, body: 'synthetic fixture only' });
       void request.abort();
     });
     await page.goto('https://sso.st.com/fixture', { waitUntil: 'domcontentloaded' });

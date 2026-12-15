@@ -45,6 +45,14 @@ test('missing installer diagnostics identify the requested row without exposing 
   });
 });
 
+test('encrypted installer metadata preserves the exact official authentication flow', () => {
+  const row = `<div data-reg-required-link-path="${login('www.st.com')}" data-dl-path-encrypted="opaque-private-value"></div>`;
+  assert.deepEqual(parseVersionInfo(row, version), { downloadUrl: null, casLoginUrl: login('www.st.com') });
+  assert.throws(() => parseVersionInfo(row.replace(version, '1.21.0'), version));
+  assert.throws(() => parseVersionInfo(row.replace('opaque-private-value', ''), version));
+  assert.throws(() => parseVersionInfo(row.replace('www.st.com/cas', 'evil.example/cas'), version));
+});
+
 
 test('untrusted redirect diagnostics omit secrets and are not retried', () => {
   const { authenticationRedirectError, loginUrlRejectionReason } = require('../.github/scripts/st-download-links');
@@ -209,6 +217,17 @@ test('footer license or CAPTCHA mentions are diagnostic only, not pending intera
 });
 
 const { matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, wrongProductReturn } = require('../.github/scripts/st-download-flow');
+test('encrypted metadata allows only the requested official Linux installer after frontend resolution', () => {
+  const target = `https://www.st.com${download}`;
+  assert.ok(matchesDownloadTarget(`${target}&token=private`, null, version));
+  for (const candidate of [target.replace(version, '1.21.0'), target.replace('Lnx', 'Win'),
+    target.replace('www.st.com', 'evil.example'), `${target}&s3url=other`,
+    target.replace('/en/stm32cubeclt_', '/en/other_'), target.replace('.sh.zip', '.exe'),
+    target.replace('/en/stm32cubeclt_', '/en/../stm32cubeclt_'), target.replace('https:', 'http:')]) {
+    assert.equal(matchesDownloadTarget(candidate, null, version), false);
+  }
+  assert.equal(matchesDownloadTarget(target, null), false);
+});
 test('binds browser-generated download requests to exact metadata target without reading session values', () => {
   const target = `https://www.st.com${download}`;
   assert.ok(matchesDownloadTarget(`${target}&token=private&guest=false&email=private&marker=private`, target));

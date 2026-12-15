@@ -10,14 +10,17 @@ function stopped(message) {
 
 // The metadata path identifies the installer. ST's own frontend, not this
 // downloader, supplies its session-dependent request parameters.
-function matchesDownloadTarget(value, expected) {
+function matchesDownloadTarget(value, expected, version) {
   try {
     const actual = new URL(value);
-    const target = new URL(expected);
-    return actual.origin === 'https://www.st.com' && !actual.username && !actual.password &&
-      actual.pathname === '/bin/st/s3-software-download' &&
-      actual.searchParams.getAll('s3url').length === 1 &&
-      actual.searchParams.get('s3url') === target.searchParams.get('s3url');
+    if (actual.origin !== 'https://www.st.com' || actual.username || actual.password ||
+        actual.pathname !== '/bin/st/s3-software-download' ||
+        actual.searchParams.getAll('s3url').length !== 1) return false;
+    const resource = actual.searchParams.get('s3url');
+    if (expected) return resource === new URL(expected).searchParams.get('s3url');
+    if (!/^\d+\.\d+\.\d+$/.test(version || '')) return false;
+    const escaped = version.replaceAll('.', '\\.');
+    return new RegExp(`^publish/STM32CubeCLT-Lnx/${escaped}/en/(?:st-)?stm32cubeclt_${escaped}[_-][A-Za-z0-9_.-]+\\.sh\\.zip$`).test(resource);
   } catch { return false; }
 }
 

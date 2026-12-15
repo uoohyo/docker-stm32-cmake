@@ -6,12 +6,13 @@
  * via CAS SSO and the official product page's asynchronous download flow.
  *
  * Flow:
- *   1. Fetch sw-versions-nli.html (direct navigation) to get the download path
- *      and CAS login URL for the requested version.
+ *   1. Fetch sw-versions-nli.html for the requested version's CAS login URL
+ *      and public installer path, when ST exposes one.
  *   2. Navigate to the CAS login URL (includes ?service= so the ticket is bound
  *      to www.st.com) and fill in credentials.
  *   3. Preserve the version-bound return page and its official continuation.
- *   4. Capture the file via CDP download behavior; poll until stable.
+ *   4. Validate ST's resolved Linux installer target and capture the file via CDP.
+ *      The self-hosted runner requires a desktop display for the browser.
  *
  * Required env vars: CUBECLT_VERSION, ST_USERNAME, ST_PASSWORD
  * Optional env var:  OUTPUT_DIR (default: current directory)
@@ -37,7 +38,7 @@ const ST_VERSIONS_URL = 'https://www.st.com/content/st_com/en/products/developme
 
 function launchBrowser() {
   return puppeteer.launch({
-    headless: true,
+    headless: false,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
@@ -55,7 +56,6 @@ async function getVersionInfo(version) {
   const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
-    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
     await page.setExtraHTTPHeaders({ 'Referer': 'https://www.st.com/en/development-tools/stm32cubeclt.html' });
 
     const res = await page.goto(ST_VERSIONS_URL, { waitUntil: 'networkidle2', timeout: 120000 });
@@ -78,7 +78,7 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
     const page = await browser.newPage();
     let trustedNavigation = true;
     let flowFailure = null;
-    const installerFilename = expectedFilename(downloadUrl);
+    let installerFilename = downloadUrl ? expectedFilename(downloadUrl) : null;
     const rejectedNavigation = [];
     const inspectNavigation = (value, source) => {
       if (isTrustedNavigationUrl(value)) return;
@@ -103,13 +103,16 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
     await page.setRequestInterception(true);
     page.on('request', request => {
       const route = pageRouteDiagnostic(request.url());
-      if (request.isNavigationRequest() &&
-          route.routeClass === 'download-endpoint' && !matchesDownloadTarget(request.url(), downloadUrl)) {
-        flowFailure = stopped('ST attempted a different installer target; request blocked');
-        void request.abort().catch(() => {});
-      } else {
-        void request.continue().catch(() => {});
+      if (request.isNavigationRequest() && route.routeClass === 'download-endpoint') {
+        if (!matchesDownloadTarget(request.url(), downloadUrl, VERSION) ||
+            (installerFilename && expectedFilename(request.url()) !== installerFilename)) {
+          flowFailure = stopped('ST attempted a different installer target; request blocked');
+          void request.abort().catch(() => {});
+          return;
+        }
+        installerFilename = expectedFilename(request.url());
       }
+      void request.continue().catch(() => {});
     });
     // Register download handlers BEFORE opening a download URL, since ST
     // may send the file immediately or redirect through its login service.
@@ -277,7 +280,7 @@ async function main() {
     try {
       console.error(`\n[Attempt ${attempt}/${MAX_RETRIES}]`);
       const info = await getVersionInfo(VERSION);
-      console.error(`Download endpoint: ${JSON.stringify(pageRouteDiagnostic(info.downloadUrl))}`);
+      console.error(`Download endpoint: ${JSON.stringify(info.downloadUrl ? pageRouteDiagnostic(info.downloadUrl) : { routeClass: 'encrypted-metadata' })}`);
       const outFile = await downloadWithAuth(info);
 
       // Final verification in retry loop (redundant with downloadWithAuth, but ensures robustness)
