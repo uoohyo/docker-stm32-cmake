@@ -162,7 +162,7 @@ jobs:
             exit 1
           fi
           if [ "$RUNNER_OS" = "macOS" ] && [ "$GITHUB_REF" = "refs/heads/develop" ]; then
-            node .github/scripts/probe-st-safari-login.js
+            node .github/scripts/probe-st-safari-network.js
             echo "Safari authentication comparison completed; no installer artifact is accepted by this probe."
             exit 1
           fi
