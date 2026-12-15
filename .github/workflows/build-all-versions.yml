@@ -114,10 +114,10 @@ jobs:
   download-installers:
     needs: detect-versions
     if: needs.detect-versions.outputs.has_versions == 'true'
-    runs-on: self-hosted
+    runs-on: [self-hosted, macOS, st-safari]
     timeout-minutes: 30  # Explicit timeout to handle large files (prevent 20-min runner timeout)
     strategy:
-      max-parallel: 3  # Optimal for self-hosted runner to avoid timeout while maintaining throughput
+      max-parallel: 1  # Safari supports one isolated automation session at a time.
       matrix:
         version_info: ${{ fromJson(needs.detect-versions.outputs.build_versions) }}
       fail-fast: false
