@@ -8,9 +8,8 @@
  * Flow:
  *   1. Fetch sw-versions-nli.html for the requested version's CAS login URL
  *      and public installer path, when ST exposes one.
- *   2. Navigate to the CAS login URL (includes ?service= so the ticket is bound
- *      to www.st.com) and fill in credentials.
- *   3. Preserve the version-bound return page and its official continuation.
+ *   2. Sign in on the official myST CAS page using HTTP/1.1.
+ *   3. Follow the advertised version-bound CAS link and its official continuation.
  *   4. Validate ST's resolved Linux installer target and capture the file via CDP.
  *      The self-hosted runner requires a desktop display for the browser.
  *
@@ -26,7 +25,7 @@ const fs = require('fs');
 const path = require('path');
 const { parseVersionInfo, validateLoginUrl, authenticationRedirectError, validateRuntimeCasUrl, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic } = require('./st-download-links');
 
-const { stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, assertFlowState, waitForOfficialDownload } = require('./st-download-flow');
+const { stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, readFlowSignals, assertFlowState, waitForOfficialDownload } = require('./st-download-flow');
 
 const VERSION    = process.env.CUBECLT_VERSION;
 const USERNAME   = process.env.ST_USERNAME;
@@ -44,6 +43,7 @@ function launchBrowser() {
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
+      '--disable-http2',
     ],
   });
 }
@@ -148,12 +148,13 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
         const password = document.querySelector('input[name="password"]');
         const first = username?.closest('form');
         const second = password?.closest('form');
+        const loginSubmit = document.querySelector('#loginSubmit');
         const submitters = first ? [...first.elements].filter(control => !control.disabled &&
           ((control.tagName === 'BUTTON' && control.type === 'submit') ||
            (control.tagName === 'INPUT' && ['submit', 'image'].includes(control.type)))) : [];
         return {
           action: first?.action || '', method: first?.method || '',
-          sameForm: Boolean(first && first === second),
+          sameForm: Boolean(first && first === second && loginSubmit?.form === first),
           usernamePresent: Boolean(username), passwordPresent: Boolean(password),
           submitters: submitters.map(control => ({
             action: control.hasAttribute('formaction') ? control.formAction : first.action,
@@ -168,11 +169,10 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
       }
     };
 
-    // First try the version-specific CAS URL when provided, otherwise
-    // allow the official download endpoint to redirect to authentication.
-    console.error('Opening ST authentication/download URL...');
-    const authResponse = await page.goto(casLoginUrl || downloadUrl, {
-      waitUntil: 'domcontentloaded',
+    // Establish the myST session before following the advertised product SSO link.
+    console.error('Opening the official myST login page...');
+    const authResponse = await page.goto('https://my.st.com/cas/login', {
+      waitUntil: 'networkidle2',
       timeout: 90000,
     }).catch(error => {
       // Chromium aborts navigation when the response is a file download.
@@ -185,19 +185,6 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
 
     if (flowFailure) throw flowFailure;
 
-    // If ST displays an intermediate page rather than redirecting, use an
-    // official CAS link offered by that page; never follow arbitrary hosts.
-    if (!suggestedFilename && !isCasPage()) {
-      const anchors = await page.evaluate(() =>
-        [...document.querySelectorAll('a[href]')].map(anchor => anchor.href)
-      ).catch(() => []);
-      const loginLink = anchors.map(value => validateLoginUrl(value, VERSION)).find(Boolean);
-      if (loginLink) {
-        console.error('Following ST login link from download page...');
-        await page.goto(loginLink, { waitUntil: 'domcontentloaded', timeout: 90000 });
-      }
-    }
-
     if (isCasPage()) {
       console.error('  Waiting for ST CAS username input...');
       await page.waitForSelector('input[name="username"]', { timeout: 30000 });
@@ -209,14 +196,27 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
       await page.type('input[name="password"]', PASSWORD, { delay: 50 });
       await requireTrustedCredentialPage();
       const [submissionResponse] = await Promise.all([
-        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {
+        page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 90000 }).catch(() => {
           throw stopped('ST login submission did not complete navigation; authentication is not verified, no automatic retry');
         }),
-        page.keyboard.press('Enter'),
+        page.click('#loginSubmit'),
       ]);
       console.error(`  Login submission navigation: ${JSON.stringify(submissionResponse ? navigationResponseDiagnostic(submissionResponse) : { status: null })}`);
       console.error('  Login form submitted; navigation completed (authentication not yet verified)');
     }
+
+    assertFlowState(page, { failure: flowFailure, trustedNavigation }, VERSION);
+    const signals = await page.evaluate(readFlowSignals);
+    if (signals.consent || signals.challenge || signals.accountAction) {
+      throw stopped('ST requires consent, verification, or account interaction; no automatic acceptance or retry');
+    }
+    if (signals.usernameInput || signals.passwordInput) {
+      throw stopped('ST returned a login form after submission; authentication is not verified');
+    }
+    console.error('Following the official version-bound ST return link...');
+    await page.goto(casLoginUrl, { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(error => {
+      console.error(`  Version return navigation interrupted (${error.name}); waiting for download/form signals`);
+    });
 
     console.error('Waiting for the official version-bound ST download flow (up to 120s)...');
     const currentFlowState = () => ({
