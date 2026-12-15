@@ -161,6 +161,11 @@ jobs:
             echo "::error::No cached installer and ST_USERNAME/ST_PASSWORD are missing."
             exit 1
           fi
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$GITHUB_REF" = "refs/heads/develop" ]; then
+            node .github/scripts/probe-st-safari-login.js
+            echo "Safari authentication comparison completed; no installer artifact is accepted by this probe."
+            exit 1
+          fi
           node .github/scripts/download-cubeclt.js
 
       - name: Upload installer artifact
