@@ -241,3 +241,13 @@ test('a filename never overrides an untrusted route, wrong return version, or la
   current.failure = stopped('download canceled after start');
   assert.throws(() => assertFlowState(page, current, version), /canceled after start/);
 });
+
+
+test('public installer diagnostics omit authentication parameters and reject unrelated paths', () => {
+  const { linuxInstallerPaths } = require('../.github/scripts/st-download-links');
+  const resource = 'publish/STM32CubeCLT-Lnx/1.23.0/en/fixture.sh.zip';
+  const markup = `<a data-download-path="/bin/st/s3-software-download?s3url=${resource}&amp;token=private-value"></a>` +
+    `<a data-download-path="https://evil.example/bin/st/s3-software-download?s3url=${resource}"></a>` +
+    '<a data-download-path="/bin/st/s3-software-download?s3url=private-value"></a>';
+  assert.deepEqual(linuxInstallerPaths(markup), [resource]);
+});

@@ -36,7 +36,7 @@ class BrowserProvisioningTests(unittest.TestCase):
 
     def test_browser_ci_uses_fresh_cache_on_linux_and_macos(self):
         source = (ROOT / '.github/workflows/validate-browser-dependencies.yml').read_text()
-        self.assertIn('os: [ubuntu-latest, macos-14]', source)
+        self.assertIn('os: [ubuntu-latest, macos-15]', source)
         self.assertIn('run: bash .github/scripts/install-browser.sh', source)
         self.assertNotIn('${{ runner.temp }}', source)
 

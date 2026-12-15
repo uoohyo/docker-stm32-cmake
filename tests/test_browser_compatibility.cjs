@@ -83,6 +83,12 @@ test('official continuation survives SSO hops and asynchronous initialization wi
   const requests = [];
   const diagnostics = [];
   let downloaded;
+  const completed = new Promise((resolve, reject) => {
+    client.on('Browser.downloadProgress', event => {
+      if (event.state === 'completed') resolve();
+      if (event.state === 'canceled') reject(new Error('Fixture download canceled'));
+    });
+  });
   try {
     await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: directory, eventsEnabled: true });
     client.on('Browser.downloadWillBegin', event => { downloaded = event.suggestedFilename; });
@@ -101,6 +107,7 @@ test('official continuation survives SSO hops and asynchronous initialization wi
     });
     await page.goto('https://sso.st.com/fixture', { waitUntil: 'domcontentloaded' });
     assert.equal(await waitForOfficialDownload(page, () => ({ filename: downloaded, trustedNavigation: true }), { version, timeout: 10000, interval: 25, log: () => {} }), filename);
+    await completed;
     assert.ok(requests.includes(product));
     assert.ok(!requests.includes(target), 'must not replace browser-generated request with bare metadata URL');
     assert.ok(diagnostics.some(value => value.origin === 'https://sso.st.com'));

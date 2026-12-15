@@ -17,6 +17,7 @@
  */
 
 const puppeteer = require('puppeteer');
+const { linuxInstallerPaths } = require('./st-download-links');
 
 const ST_VERSIONS_URL = 'https://www.st.com/content/st_com/en/products/development-tools/software-development-tools/stm32-software-development-tools/stm32-ides/stm32cubeclt.sw-versions-nli.html';
 const MAX_RETRIES = 3;
@@ -56,6 +57,7 @@ async function attemptScrape(attempt) {
 
     const html = await response.text();
     console.error(`[Attempt ${attempt}] Received ${html.length} bytes`);
+    console.error(`Public Linux installer paths: ${JSON.stringify(linuxInstallerPaths(html))}`);
 
     const versions = [...new Set(
       [...html.matchAll(/product=STM32CubeCLT-Lnx\.version=(\d+\.\d+\.\d+)\.html/g)]
