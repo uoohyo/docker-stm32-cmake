@@ -33,6 +33,18 @@ test('chooses the exact Linux version instead of a nearest unrelated CAS row', (
   assert.equal(parseVersionInfo(html(other) + html(login('www.st.com')), version).casLoginUrl, login('www.st.com'));
 });
 
+test('missing installer diagnostics identify the requested row without exposing attribute values', () => {
+  const markup = `<a data-download-path="" data-reg-required-link-path="${login('www.st.com')}" data-session="private-value">Download</a>` +
+    `<a data-other-version="private-value" data-reg-required-link-path="${login('www.st.com').replace(version, '1.21.0')}">Other</a>`;
+  assert.throws(() => parseVersionInfo(markup, version), error => {
+    assert.match(error.message, /"attributes":\["data-download-path","data-reg-required-link-path","data-session"\]/);
+    assert.match(error.message, /"publicPaths":\[\]/);
+    assert.ok(!error.message.includes('private-value'));
+    assert.ok(!error.message.includes('data-other-version'));
+    return true;
+  });
+});
+
 
 test('untrusted redirect diagnostics omit secrets and are not retried', () => {
   const { authenticationRedirectError, loginUrlRejectionReason } = require('../.github/scripts/st-download-links');
