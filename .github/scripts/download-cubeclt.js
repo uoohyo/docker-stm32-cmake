@@ -8,8 +8,8 @@
  * Flow:
  *   1. Fetch sw-versions-nli.html for the requested version's CAS login URL
  *      and public installer path, when ST exposes one.
- *   2. Sign in on the official myST CAS page using HTTP/1.1.
- *   3. Follow the advertised version-bound CAS link and its official continuation.
+ *   2. Follow the advertised CAS link and sign in on ST's generated SSO route.
+ *   3. Preserve the browser session through the version-bound return page.
  *   4. Validate ST's resolved Linux installer target and capture the file via CDP.
  *      The self-hosted runner requires a desktop display for the browser.
  *
@@ -25,7 +25,7 @@ const fs = require('fs');
 const path = require('path');
 const { validateCredentialInput, parseVersionInfo, validateLoginUrl, authenticationRedirectError, validateRuntimeCasUrl, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic } = require('./st-download-links');
 
-const { stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, readFlowSignals, assertFlowState, waitForOfficialDownload } = require('./st-download-flow');
+const { stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, assertFlowState, waitForOfficialDownload } = require('./st-download-flow');
 
 const VERSION    = process.env.CUBECLT_VERSION;
 const USERNAME   = process.env.ST_USERNAME;
@@ -51,31 +51,19 @@ function launchBrowser() {
 // ---------------------------------------------------------------------------
 // Step 1: fetch download path and CAS login URL for the requested version
 // ---------------------------------------------------------------------------
-async function getVersionInfo(version) {
+async function getVersionInfo(version, page) {
   console.error('Fetching version list from ST...');
-  const browser = await launchBrowser();
-  try {
-    const page = await browser.newPage();
-    await page.setExtraHTTPHeaders({ 'Referer': 'https://www.st.com/en/development-tools/stm32cubeclt.html' });
-
-    const res = await page.goto(ST_VERSIONS_URL, { waitUntil: 'networkidle2', timeout: 120000 });
-    if (!res || res.status() >= 400) throw new Error(`ST version page unavailable: HTTP ${res ? res.status() : 'no-response'}`);
-    const html = await res.text();
-
-    return parseVersionInfo(html, version);
-  } finally {
-    await browser.close();
-  }
+  const res = await page.goto(ST_VERSIONS_URL, { waitUntil: 'networkidle2', timeout: 120000 });
+  if (!res || res.status() >= 400) throw new Error(`ST version page unavailable: HTTP ${res ? res.status() : 'no-response'}`);
+  return parseVersionInfo(await res.text(), version);
 }
 
 // ---------------------------------------------------------------------------
 // Step 2 + 3: authenticate via CAS, then download the file
 // ---------------------------------------------------------------------------
-async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
+async function downloadWithAuth({ casLoginUrl, downloadUrl }, page) {
   if (!validateLoginUrl(casLoginUrl, VERSION)) throw new Error('Invalid version-bound ST authentication entry point');
-  const browser = await launchBrowser();
   try {
-    const page = await browser.newPage();
     let trustedNavigation = true;
     let flowFailure = null;
     let loginRequestStarted = false;
@@ -182,10 +170,9 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
       }
     };
 
-    // Establish the myST session before following the advertised product SSO link.
-    console.error('Opening the official myST login page...');
-    const authResponse = await page.goto('https://my.st.com/cas/login', {
-      waitUntil: 'networkidle2',
+    console.error('Following the advertised ST product SSO login link...');
+    const authResponse = await page.goto(casLoginUrl, {
+      waitUntil: 'domcontentloaded',
       timeout: 90000,
     }).catch(error => {
       // Chromium aborts navigation when the response is a file download.
@@ -217,19 +204,6 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
       console.error(`  Login submission navigation: ${JSON.stringify(submissionResponse ? navigationResponseDiagnostic(submissionResponse) : { status: null })}`);
       console.error('  Login form submitted; navigation completed (authentication not yet verified)');
     }
-
-    assertFlowState(page, { failure: flowFailure, trustedNavigation }, VERSION);
-    const signals = await page.evaluate(readFlowSignals);
-    if (signals.consent || signals.challenge || signals.accountAction) {
-      throw stopped('ST requires consent, verification, or account interaction; no automatic acceptance or retry');
-    }
-    if (signals.usernameInput || signals.passwordInput) {
-      throw stopped('ST returned a login form after submission; authentication is not verified');
-    }
-    console.error('Following the official version-bound ST return link...');
-    await page.goto(casLoginUrl, { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(error => {
-      console.error(`  Version return navigation interrupted (${error.name}); waiting for download/form signals`);
-    });
 
     console.error('Waiting for the official version-bound ST download flow (up to 120s)...');
     const currentFlowState = () => ({
@@ -274,7 +248,7 @@ async function downloadWithAuth({ casLoginUrl, downloadUrl }) {
     console.log(outFile); // stdout: path for calling scripts
     return outFile;
   } finally {
-    await browser.close();
+    await page.close();
   }
 }
 
@@ -293,11 +267,14 @@ async function main() {
 
   let lastError;
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    let browser;
     try {
       console.error(`\n[Attempt ${attempt}/${MAX_RETRIES}]`);
-      const info = await getVersionInfo(VERSION);
+      browser = await launchBrowser();
+      const page = await browser.newPage();
+      const info = await getVersionInfo(VERSION, page);
       console.error(`Download endpoint: ${JSON.stringify(info.downloadUrl ? pageRouteDiagnostic(info.downloadUrl) : { routeClass: 'encrypted-metadata' })}`);
-      const outFile = await downloadWithAuth(info);
+      const outFile = await downloadWithAuth(info, page);
 
       // Final verification in retry loop (redundant with downloadWithAuth, but ensures robustness)
       const { execFileSync } = require('child_process');
@@ -313,6 +290,8 @@ async function main() {
         console.error(`Retrying in ${delay / 1000}s...`);
         await new Promise(r => setTimeout(r, delay));
       }
+    } finally {
+      if (browser) await browser.close();
     }
   }
   throw lastError;

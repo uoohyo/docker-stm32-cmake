@@ -23,7 +23,7 @@ Before overwriting an existing image, the publication script records its previou
 
 ## STM32CubeCLT 1.22.0 recovery prerequisites
 
-The automatic downloader uses the installed Chrome browser with a visible window and requires a desktop display on the self-hosted runner. It establishes a myST CAS session over HTTP/1.1 before following the advertised version-specific SSO link. It does not reuse a personal browser profile. For encrypted installer metadata, ST's authenticated frontend resolves the download URL; the downloader accepts only the requested Linux version's official ZIP endpoint and verifies the resulting filename and archive.
+The automatic downloader uses the installed Chrome browser with a visible window and HTTP/1.1, requiring a desktop display on the self-hosted runner. Discovery, the advertised product SSO link, login, and download share one browser session. It does not reuse a personal browser profile or hardcode session-specific SSO resume URLs. For encrypted installer metadata, ST's authenticated frontend resolves the download URL; the downloader accepts only the requested Linux version's official ZIP endpoint and verifies the resulting filename and archive.
 
 Use the authorized automatic downloader or, if needed, an optional official Linux x86_64 ZIP cache. Confirm permission for installation, transfer through a GitHub Actions artifact to the hosted build runner, and any intended image distribution. Optional cache path: `<CUBECLT_INSTALLER_CACHE_DIR>/1.22.0/stm32cubeclt_1.22.0-Lin-x86_64.sh.zip`. The current installer invokes the vendor's license-acceptance option. Supplying a cache file is not itself proof of permission to accept terms or redistribute it.
 
