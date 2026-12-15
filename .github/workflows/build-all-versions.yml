@@ -130,9 +130,6 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install scraper/downloader dependencies
-        run: bash .github/scripts/install-browser.sh
-
       - name: Download STM32CubeCLT installer
         env:
           CUBECLT_VERSION: ${{ matrix.version_info.version }}
@@ -159,11 +156,6 @@ jobs:
 
           if [ -z "$ST_USERNAME" ] || [ -z "$ST_PASSWORD" ]; then
             echo "::error::No cached installer and ST_USERNAME/ST_PASSWORD are missing."
-            exit 1
-          fi
-          if [ "$RUNNER_OS" = "macOS" ] && [ "$GITHUB_REF" = "refs/heads/develop" ]; then
-            node .github/scripts/probe-st-safari-network.js
-            echo "Safari authentication comparison completed; no installer artifact is accepted by this probe."
             exit 1
           fi
           node .github/scripts/download-cubeclt.js

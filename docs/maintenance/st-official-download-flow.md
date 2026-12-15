@@ -1,58 +1,19 @@
-# Official ST download continuation
+# Official ST installer download
 
-## Scope and limits
+The macOS installer job uses `/usr/bin/safaridriver --mcp` in an isolated automation session. Public version discovery continues to use Chromium on hosted runners. The installer job needs no npm browser installation.
 
-This change removes an incorrect bare-download fallback and improves diagnostics.
-It does **not** establish that authenticated installer retrieval now succeeds.
-The observed HTTP 403 can only be attributed after a new authorized run records
-its actual response origin, route class, and method. A completed navigation is
-not proof of authentication, and a 403 is not proof of an incorrect password.
+## Authentication and download
 
-The downloader retains the existing validated, requested-version CAS entry.
-It does not fabricate product, license, or SSO state. Direct CAS entry may still
-lack initialization or prior consent established by the interactive product
-page. If that prerequisite is required, waiting alone will not repair it.
-A visible consent, account, or verification interaction stops the job without
-acceptance or automatic login retries. A new license agreement requires human
-review; neither a metadata `.license` selector nor successful navigation proves
-that the user accepted it.
+1. Read ST's [version metadata](https://www.st.com/content/st_com/en/products/development-tools/software-development-tools/stm32-software-development-tools/stm32-ides/stm32cubeclt.sw-versions-nli.html) and select the requested Linux version's advertised CAS entry.
+2. Follow that entry in the same session. Validate the current official origin, POST form action, and all submitter overrides before each credential input and submission.
+3. Submit once and wait for ST's product-page continuation. Visible consent, account verification, challenges, or rejected authentication stop the job; there is no automatic acceptance or login retry.
+4. Observe the official download endpoint in Safari's network summary, tabs, or iframe sources. Plain metadata must match the exact installer resource. Encrypted metadata must resolve to the requested Linux version's official ZIP path. Session parameters are neither reconstructed nor printed.
+5. Wait for the new ZIP in Downloads. Validate the file type, size, and `unzip -t` result before copying it exclusively into `OUTPUT_DIR`. Remove only that new source file after successful transfer. Preserve pre-existing files and failed transfers for inspection.
 
-## Public frontend contract inspected
+The browser session remains alive during the download and only its isolated tabs are closed afterward. Logs contain fixed route classifications, response status, filename, and byte count; they exclude credentials, cookies, request bodies, and session-bearing URLs. Safari MCP observes download requests; it does not intercept or cancel HTTP requests. A mismatched observed target is rejected before any installer artifact is accepted.
 
-- Product page: https://www.st.com/en/development-tools/stm32cubeclt.html
-- Get Software frontend: https://www.st.com/etc/clientlibs/st-site/components/get-software.min.f4beabc4089566c0eb36d4088021b79f.js
-- License dialog frontend: https://www.st.com/etc/clientlibs/st-site-cx/components/get-software-dialog.min.3a171b0f78e44e121b1289e101375699.js
+## Runner and validation
 
-The product page allows up to 120 seconds for `loadingComplete`,
-`readyForSoftware`, and `initDownloadScripts`. Its own download function adds
-browser-held session parameters to the static metadata path. Those parameter
-values are not read, logged, copied, or reconstructed by this downloader.
-The frontend has product/version-bound automatic continuation and a separate
-explicit license-acceptance flow. No vendor script is copied into this repository.
+See the [README](../../README.md#building-a-new-stm32cubeclt-version-in-ci) for GUI session, Safari automation, Downloads permission, and ZIP retention prerequisites. The native automation path was verified with Safari 27.2.
 
-## Behavior
-
-- Preserve asynchronous SSO and product-page continuation instead of forcing a
-  bare URL 1.5 seconds after the first DOMContentLoaded.
-- Log main-frame HTTP response method, status, origin, canonical route, MIME
-  category and attachment boolean. Use `response.url()`, not a possible Chromium
-  error-page URL. Never log queries, payloads, cookies, arbitrary paths or header
-  filenames.
-- Keep the existing exact official credential/form guards unchanged.
-- Refuse a different metadata installer target before its download request and
-  cancel a downloaded filename that differs from the requested metadata.
-- Treat visible interaction controls as blockers, not footer text mentioning
-  licenses or CAPTCHA. Unknown stalled flows time out without login retries.
-
-## Tests and next verification
-
-`node --test tests/test_download_links.cjs` covers URL binding and sanitized
-response diagnostics. `node --test tests/test_browser_compatibility.cjs` runs
-loopback/intercepted synthetic browser fixtures, including delayed SSO,
-initialization longer than the removed 1.5-second delay, consent, verification,
-wrong versions, forbidden responses and stalled initialization. It uses no ST
-credentials and makes no vendor download requests.
-
-An authorized build-only run must still establish the real HTTP response chain
-and whether official continuation produces the exact requested installer. Do
-not claim fresh build or publication success based on these synthetic tests.
+`node --test tests/test_download_links.cjs tests/test_safari_installer.cjs` checks the URL/form trust boundary and archive handoff with local fixtures. Synthetic tests do not establish vendor access. A selected-version Actions run must verify real authentication, exact target selection, archive integrity, artifact transfer, Linux image build, and tool smoke tests. Registry publication and downstream Action/sample builds require separate successful results.

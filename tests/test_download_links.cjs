@@ -118,14 +118,6 @@ test('credential form action must stay on the current approved CAS origin and ro
   }
 });
 
-test('downloader checks trust before username, password, and submission', () => {
-  const fs = require('node:fs');
-  const source = fs.readFileSync(require('node:path').join(__dirname, '../.github/scripts/download-cubeclt.js'), 'utf8');
-  assert.equal((source.match(/await requireTrustedCredentialPage\(\);/g) || []).length, 3);
-  assert.ok(source.includes("page.on('framenavigated'"));
-  assert.ok(source.includes('first === second'));
-});
-
 test('form submission overrides cannot redirect credentials or use GET', () => {
   const { validateCredentialForm, isTrustedNavigationUrl } = require('../.github/scripts/st-download-links');
   const initial = login('www.st.com');
@@ -197,22 +189,6 @@ test('response diagnostics classify canonical routes without values or header fi
   assert.equal(diagnostic.attachment, true);
   assert.ok(!JSON.stringify(diagnostic).includes('secret'));
   assert.equal(responseDiagnostic(200, { 'content-type': 'secret' }, 'https://www.st.com/secret').contentType, 'other');
-});
-
-
-test('downloader fails closed on login forms and HTTP authorization rejection', () => {
-  const fs = require('node:fs');
-  const source = fs.readFileSync(require('node:path').join(__dirname, '../.github/scripts/download-cubeclt.js'), 'utf8');
-  assert.ok(source.includes('waitForOfficialDownload(page, currentFlowState'));
-  assert.ok(!source.includes('page.goto(downloadUrl'));
-  assert.ok(source.includes('navigationResponseDiagnostic(response)'));
-  assert.ok(!source.includes('postSubmitSignals.license || postSubmitSignals.challenge'));
-  assert.ok(source.includes('[401, 403].includes(diagnostic.status)'));
-  assert.ok(source.includes('authentication not yet verified'));
-  assert.ok(!source.includes('Login navigation succeeded'));
-  assert.ok(!source.includes('Download started: ${suggestedFilename}'));
-  assert.ok(!source.includes('Download URL: ${info.downloadUrl}'));
-  assert.ok(source.includes('navigationResponseDiagnostic(authResponse)'));
 });
 
 
