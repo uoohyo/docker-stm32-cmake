@@ -8,7 +8,7 @@ on:
         required: false
         default: ''
       push_to_registry:
-        description: 'Publish images (explicit approval required)'
+        description: 'Publish tested images'
         type: boolean
         required: false
         default: false
@@ -74,15 +74,15 @@ jobs:
             exit 1
           fi
 
-          # Explicitly selected versions should be built for diagnostic reruns.
+          # Existing versions are rebuilt only by an explicit force/rebuild request.
           if [ "${{ github.event.inputs.existing_versions_only }}" = "true" ]; then
             EXISTING_TAGS=$(python3 .github/scripts/registry-tags.py uoohyo/stm32-cmake 3 --all)
             BUILD_VERSIONS=$(printf '%s' "$ALL_VERSIONS" | jq -c --argjson tags "$EXISTING_TAGS" \
               '[.[] | select(.version as $v | ($tags | index($v)) != null)]')
             echo "Rebuilding existing versions only; undistributed versions are excluded"
-          elif [ -n "${{ github.event.inputs.versions }}" ] || [ "${{ github.event.inputs.force_rebuild }}" = "true" ]; then
+          elif [ "${{ github.event.inputs.force_rebuild }}" = "true" ]; then
             BUILD_VERSIONS="$ALL_VERSIONS"
-            echo "Explicit build selection / force_rebuild: rebuilding selected versions"
+            echo "force_rebuild: rebuilding selected versions"
           else
             # Fail on registry errors rather than inadvertently rebuilding all versions.
             TAGS_FILE=$(mktemp)
@@ -298,59 +298,3 @@ jobs:
           ACTUAL_ID=$(docker image inspect --format '{{.Id}}' uoohyo/stm32-cmake:latest)
           [ "$EXPECTED_ID" = "$ACTUAL_ID" ]
           echo "latest_source=$SOURCE_REF image_id=$EXPECTED_ID" >> "$GITHUB_STEP_SUMMARY"
-
-  handle-failure:
-    needs: [detect-versions, build, tag-latest]
-    runs-on: ubuntu-latest
-    if: failure() && !cancelled()
-    permissions:
-      issues: write
-    steps:
-      - name: Mark building issue as failed
-        uses: actions/github-script@v9
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            // Find open issues with "building" label
-            const issues = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'building'
-            });
-
-            if (issues.data.length === 0) {
-              console.log('No building issues found');
-              return;
-            }
-
-            // Process each building issue
-            for (const issue of issues.data) {
-              console.log(`Marking issue #${issue.number} as failed`);
-
-              // Add failure comment
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                body: `❌ **Build failed**\n\nSome versions failed to build. Please check the [workflow run](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}) for details.\n\n**Common issues:**\n- ST credentials expired or invalid\n- Version not available on ST website\n- Network timeout\n\nThis issue will remain open for investigation.`
-              });
-
-              // Add "failed" label
-              await github.rest.issues.addLabels({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                labels: ['failed']
-              });
-
-              // Remove "building" label
-              await github.rest.issues.removeLabel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                name: 'building'
-              });
-
-              console.log(`Issue #${issue.number} marked as failed`);
-            }

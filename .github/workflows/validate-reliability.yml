@@ -34,3 +34,6 @@ jobs:
         run: |
           node --check .github/scripts/download-cubeclt.js
           node --test tests/test_download_links.cjs
+
+      - name: Test version issue lifecycle
+        run: node --test tests/test_version_issues.cjs

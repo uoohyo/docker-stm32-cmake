@@ -103,7 +103,7 @@ If automatic ST authentication or downloading fails, an optional fallback is to 
 
 The cache file is not committed to Git. During the build, the existing workflow uploads the installer as a short-lived GitHub Actions artifact for the Docker build job, so check who can access Actions artifacts and whether this transfer is permitted by the ST license. **Review the ST license and redistribution terms before publishing binaries or Docker images.** The automatic ST account downloader remains a fallback if the cache is unavailable, but access may fail when ST changes its web authentication process.
 
-To re-enable the weekly automatic build trigger, set the repository variable `ST_AUTO_BUILD_NEW_VERSIONS=true` after a complete end-to-end test. Until then, the weekly version-check workflow reports new versions without starting repeated failing builds.
+The weekly version-check workflow automatically builds missing Linux versions and publishes only images that pass their tests. `ST_AUTO_BUILD_NEW_VERSIONS` is no longer used. Authentication or installer-supply failures remain visible and do not create downstream Action releases.
 
 ## Included Tools
 
@@ -141,6 +141,18 @@ To re-enable the weekly automatic build trigger, set the repository variable `ST
       script:
         - mkdir -p build && cd build
         - cmake .. -G Ninja && ninja
+
+## Automatic release propagation
+
+New downloadable versions are built and tested before automatic publication. A failed installer download or smoke test prevents that version from being published. Existing image tags require an explicit selected rebuild (`force_rebuild` or `existing_versions_only`); discovery does not overwrite them.
+
+After discovery or a build finishes, registry verification updates this README and `docs/versions.md`, including versions that are discovered but not published. The same generated README is published to [Docker Hub](https://hub.docker.com/r/uoohyo/stm32-cmake). `available` means the version exists in the registry; it does not mean downstream sample verification passed.
+
+The documentation workflow dispatches [action-stm32-cmake](https://github.com/uoohyo/action-stm32-cmake), which reconciles full-version tags, Releases and aliases, then dispatches [action-stm32-cmake-sample](https://github.com/uoohyo/action-stm32-cmake-sample). The sample repository prepares missing version workflows, runs Debug and Release for each changed Action/image/sample revision, and updates its result table when a test finishes. Repeated notifications reuse the existing validation run. Failed validation is retried explicitly from its run page; it is never converted to success by a documentation update.
+
+Required repository secrets: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` with Docker Hub description-write access, and `PAT_TOKEN` with Contents write access to the downstream Action repository. The Action repository needs `PAT_TOKEN` for its sample repository; sample workflow publication additionally requires Workflows write access. Missing credentials fail the affected synchronization stage. Daily documentation reconciliation and the existing downstream schedules provide recovery after a missed event; manual workflow dispatch retries immediately.
+
+Image publication, Docker Hub description update, Action release and sample verification are separate outcomes. Follow the linked run in each repository instead of treating one upstream green check as end-to-end completion. Publication receipts retain source revisions and image digests. [Release verification](docs/release-verification.md) describes selected rebuilds and rollback evidence.
 
 ## License
 

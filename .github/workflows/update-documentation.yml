@@ -5,6 +5,19 @@ on:
     workflows: ["Build All STM32CubeCLT Versions", "Check for New STM32CubeCLT Version"]
     types: [completed]
   workflow_dispatch:
+  schedule:
+    - cron: "43 5 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "docs/template/**"
+      - ".github/scripts/version-issues.cjs"
+      - ".github/workflows/update-documentation.yml"
+
+concurrency:
+  group: version-documentation
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -13,16 +26,18 @@ jobs:
   update-versions:
     runs-on: ubuntu-latest
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' ||
+      ${{ github.event_name != 'workflow_run' ||
           (github.event.workflow_run.head_branch == 'main' &&
            github.event.workflow_run.head_repository.full_name == github.repository) }}
     permissions:
       contents: write
+      issues: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          ref: main
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -149,6 +164,48 @@ jobs:
             echo "No changes to commit"
           else
             git commit -m "📝 auto-update README and versions documentation [skip ci]"
-            git push
+            git pull --rebase origin main
+            git push origin HEAD:main
             echo "Documentation updated successfully"
           fi
+
+      - name: Reconcile version issues with registry availability
+        uses: actions/github-script@v7
+        env:
+          PUBLISHED_VERSIONS: ${{ steps.fetch-versions.outputs.tags }}
+        with:
+          script: |
+            await require('./.github/scripts/version-issues.cjs').reconcile({
+              github, context, tags: JSON.parse(process.env.PUBLISHED_VERSIONS)
+            });
+
+  update-docker-hub:
+    needs: update-versions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Publish Docker Hub README
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: uoohyo/stm32-cmake
+          enable-url-completion: true
+
+  notify-action:
+    needs: update-versions
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Request Action reconciliation
+        env:
+          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
+        run: |
+          test -n "$GH_TOKEN" || { echo '::error::PAT_TOKEN needs Contents write access to the downstream Action repository'; exit 1; }
+          gh api --method POST repos/uoohyo/action-stm32-cmake/dispatches \
+            -f event_type=new-stm32cubeclt-version
+          echo 'Action reconciliation requested; Action release and sample verification are pending.' >> "$GITHUB_STEP_SUMMARY"
