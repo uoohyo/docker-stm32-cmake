@@ -4,6 +4,10 @@
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
 const { parseVersionInfo, validateCredentialInput, validateCredentialForm,
   isTrustedNavigationUrl, pageRouteDiagnostic } = require('./st-download-links');
 const { readFlowSignals, wrongProductReturn, matchesDownloadTarget, expectedFilename } = require('./st-download-flow');
@@ -16,6 +20,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function main() {
   assert.match(version || '', /^\d+\.\d+\.\d+$/);
   if (username || password) assert.ok(validateCredentialInput(username, password), 'Invalid ST credential inputs');
+  const downloadDirectory = path.join(os.homedir(), 'Downloads');
+  const existingFiles = new Set(fs.readdirSync(downloadDirectory));
   const driver = spawn('/usr/bin/safaridriver', ['--mcp'], { stdio: ['pipe', 'pipe', 'ignore'] });
   const pending = new Map();
   let nextId = 0;
@@ -120,20 +126,36 @@ async function main() {
         if (!returnedToProduct) console.error('Safari returned to the product page; waiting for official download initialization');
         returnedToProduct = true;
       }
-      const downloads = decode(await tool('list_network_requests', { filter: { url_substring: '/bin/st/s3-software-download' } })).requests;
+      const tabs = decode(await tool('list_tabs'));
+      const downloads = [];
+      for (const tab of tabs) {
+        const report = decode(await tool('list_network_requests', { tab_handle: tab.handle, filter: { url_substring: '/bin/st/s3-software-download' } }));
+        downloads.push(...report.requests);
+        if (matchesDownloadTarget(tab.url, info.downloadUrl, version)) downloads.push({ url: tab.url });
+      }
+      const frames = await evaluate(`return [...document.querySelectorAll('iframe[src]')].map(frame => frame.src);`);
+      for (const url of frames) if (matchesDownloadTarget(url, info.downloadUrl, version)) downloads.push({ url });
       if (downloads.length) {
         assert.ok(downloads.every(item => matchesDownloadTarget(item.url, info.downloadUrl, version)), 'ST requested a different installer target');
-        console.error(JSON.stringify({ officialDownload: true, filename: expectedFilename(downloads[0].url), statuses: downloads.map(item => item.status) }));
+        const filename = expectedFilename(downloads[0].url);
+        assert.ok(downloads.every(item => expectedFilename(item.url) === filename), 'ST selected conflicting installer filenames');
+        assert.ok(!existingFiles.has(filename), 'The installer filename already exists; preserving it');
+        console.error(JSON.stringify({ officialDownload: true, filename, statuses: downloads.map(item => item.status) }));
         // Keep the official browser transfer alive while observing completion.
         const deadline = Date.now() + 20 * 60 * 1000;
         while (Date.now() < deadline) {
-          const progress = decode(await tool('list_network_requests', { filter: { url_substring: '/bin/st/s3-software-download' } })).requests;
-          console.error(JSON.stringify({ downloadProgress: progress.map(item => ({ status: item.status, bytes: item.response_size_bytes, duration: item.duration_ms })) }));
-          if (progress.some(item => item.status >= 400)) throw new Error('ST installer transfer failed');
-          if (progress.some(item => item.response_size_bytes > 1024 * 1024 && item.duration_ms > 0)) break;
+          const file = path.join(downloadDirectory, filename);
+          if (fs.existsSync(file) && !fs.existsSync(`${file}.download`)) {
+            const stat = fs.lstatSync(file);
+            assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 1024 * 1024, 'Invalid completed installer file');
+            execFileSync('unzip', ['-t', file], { stdio: 'pipe' });
+            console.error(JSON.stringify({ installerZipVerified: true, filename, bytes: stat.size }));
+            return;
+          }
+          console.error('Waiting for the official Safari ZIP transfer to complete');
           await pause(10000);
         }
-        return;
+        throw new Error('Safari ZIP transfer did not finish');
       }
       const report = decode(await tool('list_network_requests', { filter: { method: 'POST', url_substring: 'my.st.com/cas/login' } }));
       if (report.requests.some(item => [401, 403].includes(item.status))) {
@@ -148,6 +170,8 @@ async function main() {
       samlRequest:!!document.querySelector('input[name="SAMLRequest"]'),
       scripts:document.scripts.length,bodyChildren:document.body?.children.length || 0};`);
     console.error(JSON.stringify({ structure }));
+    const frames = await evaluate(`return [...document.querySelectorAll('iframe[src]')].map(frame => frame.src);`);
+    console.error(JSON.stringify({ frames: frames.map(pageRouteDiagnostic) }));
     throw new Error('Safari login return timed out; no automatic retry');
   } finally {
     if (submitted) await reportNetwork().catch(() => {});
