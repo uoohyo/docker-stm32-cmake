@@ -5,7 +5,29 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomBytes } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
-const { acceptInstaller } = require('../.github/scripts/download-cubeclt');
+const { acceptInstaller, readPageState } = require('../.github/scripts/download-cubeclt');
+
+test('page reads recover from a transient context loss only while tabs stay trusted', async () => {
+  const url = 'https://www.st.com/en/development-tools/stm32cubeclt.product=STM32CubeCLT-Lnx.version=1.22.0.html';
+  const state = { url, signals: {} };
+  let reads = 0;
+  const read = async () => {
+    if (++reads === 1) throw new Error('context unavailable');
+    return state;
+  };
+  assert.equal(await readPageState(read, async () => [{ url }], '1.22.0'), null);
+  assert.equal(await readPageState(read, async () => [{ url }], '1.22.0'), state);
+  assert.equal(reads, 2);
+
+  for (const tabs of [[], [{ url: 'https://evil.example/' }], [{ url: url.replace('1.22.0', '1.23.0') }]]) {
+    reads = 0;
+    await assert.rejects(readPageState(async () => { reads++; throw new Error('context unavailable'); },
+      async () => tabs, '1.22.0'), /trusted/);
+    assert.equal(reads, 1);
+  }
+  await assert.rejects(readPageState(async () => ({ url: 'https://evil.example/' }),
+    async () => [{ url }], '1.22.0'), /trusted/);
+});
 
 test('only a complete, valid ZIP is transferred without overwriting another file', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'safari-installer-'));
