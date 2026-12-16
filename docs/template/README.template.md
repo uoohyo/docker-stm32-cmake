@@ -94,6 +94,17 @@ For local builds, you need to download the installer manually:
 
 ## Building a New STM32CubeCLT Version in CI
 
+The automatic downloader runs on a dedicated macOS runner labeled `st-safari`, using Safari's isolated MCP automation session and repository secrets `ST_USERNAME` and `ST_PASSWORD`. It follows ST's advertised product SSO route and lets the official frontend resolve encrypted installer links. It never copies a personal browser profile or reconstructs session URLs.
+
+Runner prerequisites:
+- Safari with `/usr/bin/safaridriver --mcp` support (verified with Safari 27.2).
+- Safari Settings → Developer → **Allow remote automation and external agents** enabled.
+- A logged-in GUI session available to the runner. Its LaunchAgent must inherit that session (`SessionCreate=false`).
+- Downloads folder access allowed for the runner's Node executable.
+- Safari Settings → General → **Open “safe” files after downloading** disabled, so the ZIP remains available for verification.
+
+Only one installer downloads at a time. The downloader validates the requested Linux version and official download target, checks ZIP integrity, and copies it into the build artifact directory without overwriting existing files. It then removes only its own completed download. A pre-existing file with the same name is preserved and stops the download; move it to the optional cache or another directory before retrying. Consent, account verification, rejected authentication, or a changed download target stops the job without automatic login retries.
+
 If automatic ST authentication or downloading fails, an optional fallback is to obtain the Linux x86_64 ZIP **through ST's official site with an authorized account** and cache it on your trusted self-hosted GitHub Actions runner. The 1.22.0 filename is illustrative; check the version table for published image availability.
 
 1. In repository **Settings → Secrets and variables → Actions → Variables**, set `CUBECLT_INSTALLER_CACHE_DIR` to an absolute directory on the self-hosted runner, for example `/srv/st-installers`. This directory must be accessible to the runner user.

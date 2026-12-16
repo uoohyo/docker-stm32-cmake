@@ -33,7 +33,7 @@ jobs:
       - name: Validate ST link parsing without credentials or network
         run: |
           node --check .github/scripts/download-cubeclt.js
-          node --test tests/test_download_links.cjs
+          node --test tests/test_download_links.cjs tests/test_safari_installer.cjs
 
       - name: Test version issue lifecycle
         run: node --test tests/test_version_issues.cjs

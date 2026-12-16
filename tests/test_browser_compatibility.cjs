@@ -71,18 +71,20 @@ test('CommonJS, navigation, form input, and CDP downloads remain compatible', { 
 
 const { waitForOfficialDownload, stopped, matchesDownloadTarget, navigationResponseDiagnostic } = require('../.github/scripts/st-download-flow');
 
-test('official continuation survives SSO hops and asynchronous initialization without a bare URL fallback', { timeout: 30000 }, async () => {
+test('official continuation preserves the discovery session through SSO and asynchronous initialization', { timeout: 30000 }, async () => {
   const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'official-flow-'));
   const version = '1.21.0';
   const filename = `st-stm32cubeclt_${version}_fixture_amd64.sh.zip`;
   const target = `https://www.st.com/bin/st/s3-software-download?s3url=publish/STM32CubeCLT-Lnx/${version}/en/${filename}`;
   const product = `https://www.st.com/en/development-tools/stm32cubeclt.product=STM32CubeCLT-Lnx.version=${version}.html`;
+  const discovery = 'https://www.st.com/fixture-discovery';
   const page = await browser.newPage();
   const client = await page.createCDPSession();
   const requests = [];
   const diagnostics = [];
   let downloaded;
+  let sessionPreserved = false;
   const completed = new Promise((resolve, reject) => {
     client.on('Browser.downloadProgress', event => {
       if (event.state === 'completed') resolve();
@@ -100,14 +102,20 @@ test('official continuation survives SSO hops and asynchronous initialization wi
     page.on('request', request => {
       const url = request.url();
       requests.push(url);
+      if (url === discovery) return void request.respond({ status: 200, headers: { 'Content-Type': 'text/html', 'Set-Cookie': 'fixture_session=synthetic-only; Path=/; Secure; HttpOnly; SameSite=Lax' }, body: 'Public metadata fixture' });
       if (url === 'https://sso.st.com/fixture') return void request.respond({ status: 200, contentType: 'text/html', body: `<script>setTimeout(() => location.href=${JSON.stringify(product)}, 200)</script>` });
-      if (url === product) return void request.respond({ status: 200, contentType: 'text/html', body: `<footer>License agreement and CAPTCHA documentation</footer><script>setTimeout(() => { window.endLoadingSoftware=true; location.href=${JSON.stringify(`${target}&token=synthetic-fixture`)}; }, 1800)</script>` });
-      if (matchesDownloadTarget(url, target) && new URL(url).searchParams.has('token')) return void request.respond({ status: 200, headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${filename}"` }, body: 'synthetic fixture only' });
+      if (url === product) {
+        sessionPreserved = (request.headers().cookie || '').includes('fixture_session=synthetic-only');
+        return void request.respond({ status: sessionPreserved ? 200 : 403, contentType: 'text/html', body: sessionPreserved ? `<footer>License agreement and CAPTCHA documentation</footer><script>setTimeout(() => { window.endLoadingSoftware=true; location.href=${JSON.stringify(`${target}&token=synthetic-fixture`)}; }, 1800)</script>` : 'Missing fixture session' });
+      }
+      if (matchesDownloadTarget(url, null, version) && new URL(url).searchParams.has('token')) return void request.respond({ status: 200, headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${filename}"` }, body: 'synthetic fixture only' });
       void request.abort();
     });
+    await page.goto(discovery);
     await page.goto('https://sso.st.com/fixture', { waitUntil: 'domcontentloaded' });
     assert.equal(await waitForOfficialDownload(page, () => ({ filename: downloaded, trustedNavigation: true }), { version, timeout: 10000, interval: 25, log: () => {} }), filename);
     await completed;
+    assert.equal(sessionPreserved, true);
     assert.ok(requests.includes(product));
     assert.ok(!requests.includes(target), 'must not replace browser-generated request with bare metadata URL');
     assert.ok(diagnostics.some(value => value.origin === 'https://sso.st.com'));

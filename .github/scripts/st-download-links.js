@@ -4,6 +4,11 @@ const LOGIN_HOSTS = new Set(['www.st.com', 'my.st.com']);
 // Observed official redirect bridge only; never a credential-entry origin.
 const NAVIGATION_HOSTS = new Set([...LOGIN_HOSTS, 'sso.st.com']);
 
+function validateCredentialInput(username, password) {
+  return typeof username === 'string' && /^[^\s@]+@[^\s@]+$/.test(username) &&
+    typeof password === 'string' && password.length > 0;
+}
+
 function validateLoginUrl(value, version, allowMissingService = false) {
   try {
     const url = new URL(value.replace(/&amp;/g, '&'), 'https://www.st.com');
@@ -172,7 +177,7 @@ function linuxInstallerPaths(html) {
       const url = new URL(match[2].replace(/&amp;/g, '&'), 'https://www.st.com');
       if (url.origin !== 'https://www.st.com' || url.pathname !== '/bin/st/s3-software-download') return null;
       const resource = url.searchParams.get('s3url');
-      return /^publish\/STM32CubeCLT-Lnx\/[A-Za-z0-9_./-]+$/.test(resource) ? resource : null;
+      return /^publish\/STM32CubeCLT-Lnx(?:-v\d+-\d+-\d+)?\/[A-Za-z0-9_./-]+$/.test(resource) ? resource : null;
     } catch { return null; }
   }).filter(Boolean);
 }
@@ -180,10 +185,25 @@ function linuxInstallerPaths(html) {
 function parseVersionInfo(html, version) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid STM32CubeCLT version');
   const downloadPaths = [...html.matchAll(/data-download-path=(["'])(.*?)\1/gi)];
-  const prefix = `/bin/st/s3-software-download?s3url=publish/STM32CubeCLT-Lnx/${version}/`;
+  const prefixes = ['', `-v${version.replaceAll('.', '-')}`].map(suffix =>
+    `/bin/st/s3-software-download?s3url=publish/STM32CubeCLT-Lnx${suffix}/${version}/`);
+  const filename = new RegExp(`^(?:st-)?stm32cubeclt_${version.replaceAll('.', '\\.')}[_-][A-Za-z0-9_.-]+\\.sh\\.zip$`);
   const target = downloadPaths.map(match => match[2].replace(/&amp;/g, '&'))
-    .find(value => value.startsWith(prefix) && value.endsWith('.sh.zip') && !/[\s#]/.test(value));
-  if (!target) throw new Error(`Download path not found for ${version}`);
+    .find(value => prefixes.some(prefix => value.startsWith(prefix)) && filename.test(value.split('/').at(-1)));
+  const encryptedRow = [...html.matchAll(/<[^>]*\bdata-reg-required-link-path=(["'])(.*?)\1[^>]*>/gi)]
+    .find(match => validateLoginUrl(match[2], version) && /\bdata-dl-path-encrypted=(["'])[^"']+\1/i.test(match[0]));
+  if (!target && encryptedRow) {
+    return { downloadUrl: null, casLoginUrl: validateLoginUrl(encryptedRow[2], version) };
+  }
+  if (!target) {
+    const rows = [...html.matchAll(/<[^>]*\bdata-reg-required-link-path=(["'])(.*?)\1[^>]*>/gi)]
+      .filter(match => validateLoginUrl(match[2], version))
+      .map(match => ({
+        attributes: [...match[0].matchAll(/\s([a-z][\w-]*)\s*=/gi)].map(attribute => attribute[1]),
+        publicPaths: linuxInstallerPaths(match[0]),
+      }));
+    throw new Error(`Download path not found for ${version}; versionRows=${JSON.stringify(rows)}`);
+  }
   const candidates = [...html.matchAll(/data-reg-required-link-path=(["'])(.*?)\1/gi)]
     .map(match => validateLoginUrl(match[2], version)).filter(Boolean);
   if (!candidates.length) {
@@ -194,4 +214,4 @@ function parseVersionInfo(html, version) {
   return { downloadUrl: `https://www.st.com${target}`, casLoginUrl: candidates[0] };
 }
 
-module.exports = { linuxInstallerPaths, validateLoginUrl, parseVersionInfo, sanitizedLocation, authenticationRedirectError, loginUrlRejectionReason, serviceOriginDiagnostic, validateRuntimeCasUrl, validateCredentialFormAction, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic, responseDiagnostic, postSubmissionBlocked };
+module.exports = { validateCredentialInput, linuxInstallerPaths, validateLoginUrl, parseVersionInfo, sanitizedLocation, authenticationRedirectError, loginUrlRejectionReason, serviceOriginDiagnostic, validateRuntimeCasUrl, validateCredentialFormAction, validateCredentialForm, isTrustedNavigationUrl, credentialGuardDiagnostic, navigationOriginDiagnostic, pageRouteDiagnostic, responseDiagnostic, postSubmissionBlocked };

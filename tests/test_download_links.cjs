@@ -7,6 +7,15 @@ const login = host => `https://${host}/cas/login?lang=en&service=${encodeURIComp
 const download = `/bin/st/s3-software-download?s3url=publish/STM32CubeCLT-Lnx/${version}/en/stm32cubeclt_${version}-Lin-x86_64.sh.zip`;
 const html = url => `<a data-download-path="${download}" data-reg-required-link-path="${url.replaceAll('&', '&amp;')}">Download</a>`;
 
+test('credential input requires an email login without modifying password characters', () => {
+  const { validateCredentialInput } = require('../.github/scripts/st-download-links');
+  assert.ok(validateCredentialInput('user@example.com', ' password with spaces '));
+  for (const username of [undefined, '', 'account-name', ' user@example.com', 'user@example.com\n']) {
+    assert.equal(validateCredentialInput(username, 'fixture-password'), false);
+  }
+  assert.equal(validateCredentialInput('user@example.com', ''), false);
+});
+
 test('accepts the current official www.st.com CAS host and historical my.st.com host', () => {
   for (const host of ['www.st.com', 'my.st.com']) {
     const info = parseVersionInfo(html(login(host)), version);
@@ -31,6 +40,26 @@ test('does not treat arbitrary official product pages as credential forms', () =
 test('chooses the exact Linux version instead of a nearest unrelated CAS row', () => {
   const other = login('my.st.com').replace('1.22.0', '1.21.0');
   assert.equal(parseVersionInfo(html(other) + html(login('www.st.com')), version).casLoginUrl, login('www.st.com'));
+});
+
+test('missing installer diagnostics identify the requested row without exposing attribute values', () => {
+  const markup = `<a data-download-path="" data-reg-required-link-path="${login('www.st.com')}" data-session="private-value">Download</a>` +
+    `<a data-other-version="private-value" data-reg-required-link-path="${login('www.st.com').replace(version, '1.21.0')}">Other</a>`;
+  assert.throws(() => parseVersionInfo(markup, version), error => {
+    assert.match(error.message, /"attributes":\["data-download-path","data-reg-required-link-path","data-session"\]/);
+    assert.match(error.message, /"publicPaths":\[\]/);
+    assert.ok(!error.message.includes('private-value'));
+    assert.ok(!error.message.includes('data-other-version'));
+    return true;
+  });
+});
+
+test('encrypted installer metadata preserves the exact official authentication flow', () => {
+  const row = `<div data-reg-required-link-path="${login('www.st.com')}" data-dl-path-encrypted="opaque-private-value"></div>`;
+  assert.deepEqual(parseVersionInfo(row, version), { downloadUrl: null, casLoginUrl: login('www.st.com') });
+  assert.throws(() => parseVersionInfo(row.replace(version, '1.21.0'), version));
+  assert.throws(() => parseVersionInfo(row.replace('opaque-private-value', ''), version));
+  assert.throws(() => parseVersionInfo(row.replace('www.st.com/cas', 'evil.example/cas'), version));
 });
 
 
@@ -87,14 +116,6 @@ test('credential form action must stay on the current approved CAS origin and ro
   for (const action of ['https://evil.example/cas/login', 'https://www.st.com/cas/login', 'http://my.st.com/cas/login', 'https://user:secret@my.st.com/cas/login', '/other', '/cas/login;evil=secret', '/cas/login;jsessionid=secret/other', '/cas/login?service=https://evil.example/sso']) {
     assert.equal(validateCredentialFormAction(action, page, initial, version), false, action);
   }
-});
-
-test('downloader checks trust before username, password, and submission', () => {
-  const fs = require('node:fs');
-  const source = fs.readFileSync(require('node:path').join(__dirname, '../.github/scripts/download-cubeclt.js'), 'utf8');
-  assert.equal((source.match(/await requireTrustedCredentialPage\(\);/g) || []).length, 3);
-  assert.ok(source.includes("page.on('framenavigated'"));
-  assert.ok(source.includes('first === second'));
 });
 
 test('form submission overrides cannot redirect credentials or use GET', () => {
@@ -171,22 +192,6 @@ test('response diagnostics classify canonical routes without values or header fi
 });
 
 
-test('downloader fails closed on login forms and HTTP authorization rejection', () => {
-  const fs = require('node:fs');
-  const source = fs.readFileSync(require('node:path').join(__dirname, '../.github/scripts/download-cubeclt.js'), 'utf8');
-  assert.ok(source.includes('waitForOfficialDownload(page, currentFlowState'));
-  assert.ok(!source.includes('page.goto(downloadUrl'));
-  assert.ok(source.includes('navigationResponseDiagnostic(response)'));
-  assert.ok(!source.includes('postSubmitSignals.license || postSubmitSignals.challenge'));
-  assert.ok(source.includes('[401, 403].includes(diagnostic.status)'));
-  assert.ok(source.includes('authentication not yet verified'));
-  assert.ok(!source.includes('Login navigation succeeded'));
-  assert.ok(!source.includes('Download started: ${suggestedFilename}'));
-  assert.ok(!source.includes('Download URL: ${info.downloadUrl}'));
-  assert.ok(source.includes('navigationResponseDiagnostic(authResponse)'));
-});
-
-
 test('footer license or CAPTCHA mentions are diagnostic only, not pending interaction proof', () => {
   const { postSubmissionBlocked } = require('../.github/scripts/st-download-links');
   const footer = { license: true, challenge: true, usernameInput: false, passwordInput: false };
@@ -197,12 +202,56 @@ test('footer license or CAPTCHA mentions are diagnostic only, not pending intera
 });
 
 const { matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, wrongProductReturn } = require('../.github/scripts/st-download-flow');
+test('retained official download event binds a transient transfer to its version and target', () => {
+  const { readDownloadEvent } = require('../.github/scripts/st-download-flow');
+  const vm = require('node:vm');
+  const read = event => vm.runInNewContext(`(${readDownloadEvent})()`, {
+    window: { STFED: { getSoftware: { _state: { dlEvents: { start: event } } } } },
+    location: { href: 'https://www.st.com/en/development-tools/stm32cubeclt.html' }, URL,
+  });
+  assert.equal(read({}), null);
+  const event = read({ downloadPath: download, version });
+  assert.equal(event.version, version);
+  assert.equal(event.url, `https://www.st.com${download}`);
+  assert.ok(matchesDownloadTarget(event.url, null, event.version));
+  assert.equal(matchesDownloadTarget(read({ downloadPath: 'https://evil.example/file.zip', version }).url, null, version), false);
+  assert.equal(matchesDownloadTarget(event.url, null, '1.23.0'), false);
+});
+
+test('version-suffixed Linux product paths require matching namespace, directory, and filename', () => {
+  const resource = 'publish/STM32CubeCLT-Lnx-v1-23-0/1.23.0/en/stm32cubeclt_1.23.0-Lin-x86_64.sh.zip';
+  const target = `https://www.st.com/bin/st/s3-software-download?s3url=${resource}`;
+  assert.ok(matchesDownloadTarget(target, null, '1.23.0'));
+  for (const changed of [target.replace('-v1-23-0', '-v1-22-0'),
+    target.replace('/1.23.0/', '/1.22.0/'), target.replace('_1.23.0-', '_1.22.0-'),
+    target.replace('CubeCLT-Lnx-', 'CubeCLT-Win-')]) {
+    assert.equal(matchesDownloadTarget(changed, null, '1.23.0'), false);
+    assert.equal(matchesDownloadTarget(changed, changed, '1.23.0'), false);
+  }
+  assert.equal(matchesDownloadTarget(target, target.replace('-v1-23-0', ''), '1.23.0'), false);
+  const cas = 'https://www.st.com/cas/login?service=' + encodeURIComponent('https://www.st.com/en/development-tools/stm32cubeclt.license=1.product=STM32CubeCLT-Lnx.version=1.23.0.html');
+  const row = `<a data-download-path="${target.slice('https://www.st.com'.length)}" data-reg-required-link-path="${cas}">Download</a>`;
+  assert.equal(parseVersionInfo(row, '1.23.0').downloadUrl, target);
+  assert.throws(() => parseVersionInfo(row.replace('_1.23.0-', '_1.22.0-'), '1.23.0'), /Download path not found/);
+});
+test('encrypted metadata allows only the requested official Linux installer after frontend resolution', () => {
+  const target = `https://www.st.com${download}`;
+  assert.ok(matchesDownloadTarget(`${target}&token=private`, null, version));
+  for (const candidate of [target.replace(version, '1.21.0'), target.replace('Lnx', 'Win'),
+    target.replace('www.st.com', 'evil.example'), `${target}&s3url=other`,
+    target.replace('/en/stm32cubeclt_', '/en/other_'), target.replace('.sh.zip', '.exe'),
+    target.replace('/en/stm32cubeclt_', '/en/../stm32cubeclt_'), target.replace('https:', 'http:')]) {
+    assert.equal(matchesDownloadTarget(candidate, null, version), false);
+  }
+  assert.equal(matchesDownloadTarget(target, null), false);
+});
 test('binds browser-generated download requests to exact metadata target without reading session values', () => {
   const target = `https://www.st.com${download}`;
-  assert.ok(matchesDownloadTarget(`${target}&token=private&guest=false&email=private&marker=private`, target));
+  assert.ok(matchesDownloadTarget(`${target}&token=private&guest=false&email=private&marker=private`, target, version));
+  assert.equal(matchesDownloadTarget(target, target), false);
   for (const candidate of [target.replace(version, '1.21.0'), target.replace('Lnx', 'Win'),
     target.replace('www.st.com', 'evil.example'), `${target}&s3url=other`, target.replace('https:', 'http:')]) {
-    assert.equal(matchesDownloadTarget(candidate, target), false);
+    assert.equal(matchesDownloadTarget(candidate, target, version), false);
   }
   assert.equal(expectedFilename(target), `stm32cubeclt_${version}-Lin-x86_64.sh.zip`);
   assert.throws(() => expectedFilename('https://www.st.com/?s3url=bad%22.sh.zip'));

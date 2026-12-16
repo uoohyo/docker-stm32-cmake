@@ -10,9 +10,9 @@ Automatic version discovery dispatches a build with publication enabled for miss
 
 Automatic discovery continues to skip existing toolchain tags. Explicit rebuild controls are not proof that a source fix reached an existing image. Record the source revision and digest for every release, and do not mark an issue deployed until the intended version has been rebuilt and verified.
 
-The maintainer selected updates to currently published version tags rather than a new additive tag scheme. Use `existing_versions_only=true` to intersect selected/discovered toolchains with the complete registry inventory; this excludes unpublished versions such as STM32CubeCLT 1.22.0. Start with a small explicit version selection, verify its pull/sample checks, then expand the batch.
+The maintainer selected updates to currently published version tags rather than a new additive tag scheme. Use `existing_versions_only=true` to intersect selected/discovered toolchains with the complete registry inventory; this excludes unpublished versions. Start with a small explicit version selection, verify its pull/sample checks, then expand the batch.
 
-Before overwriting an existing image, the publication script records its previous registry digest and the tested proposed image ID in a rollback ledger. A failed lookup prevents the push. The ledger is retained separately even if publication or verification fails; successful receipts record the new digest/source revision. A rollback should restore the recorded digest after confirming the exact target; it must not rebuild old source and assume equivalence. Existing component-selectable runtime installation remains unchanged. No image was deployed while developing this PR.
+Before overwriting an existing image, the publication script records its previous registry digest and the tested proposed image ID in a rollback ledger. A failed lookup prevents the push. The ledger is retained separately even if publication or verification fails; successful receipts record the new digest/source revision. A rollback should restore the recorded digest after confirming the exact target; it must not rebuild old source and assume equivalence. Existing component-selectable runtime installation remains unchanged. Publication must be verified separately from source changes.
 
 ## Verification still required before release
 
@@ -21,11 +21,13 @@ Before overwriting an existing image, the publication script records its previou
 - After publication, inspect the recorded source revision and digest and verify downstream Action/sample Debug and Release builds.
 - Keep unresolved vendor access, credentials, license permissions, and policy choices explicit. A passing fixture test does not establish a successful vendor installation or deployment.
 
-## STM32CubeCLT 1.22.0 recovery prerequisites
+## Authenticated installer runner
 
-Use the authorized automatic downloader or, if needed, an optional official Linux x86_64 ZIP cache. Confirm permission for installation, transfer through a GitHub Actions artifact to the hosted build runner, and any intended image distribution. Optional cache path: `<CUBECLT_INSTALLER_CACHE_DIR>/1.22.0/stm32cubeclt_1.22.0-Lin-x86_64.sh.zip`. The current installer invokes the vendor's license-acceptance option. Supplying a cache file is not itself proof of permission to accept terms or redistribute it.
+The automatic downloader requires a dedicated macOS GUI runner labeled `st-safari`, Safari MCP support, remote automation permission, and Node access to Downloads. Disable Safari's automatic opening of safe downloads so the original ZIP is retained. Discovery and product SSO use one isolated automation session; personal browser cookies and profiles are not imported. See the [README runner prerequisites](../README.md#building-a-new-stm32cubeclt-version-in-ci).
 
-This branch preserves PR #44 and corrects a newly confirmed parser defect: the official page exposes www.st.com/cas/login links, while the old code accepted only my.st.com. Both official HTTPS CAS hosts now use strict route/service/version validation. Unauthenticated HTTP access may still be rejected; parser success is not authenticated download success. Missing v1.22 Action/sample coverage is an upstream deployment consequence, not a reason to generate tags for an unavailable image. No authenticated download, installer upload, license acceptance, or registry deployment was performed while developing these fixes.
+The official frontend resolves encrypted installer metadata. The downloader accepts only the requested Linux version's official ZIP endpoint, verifies the completed archive, and exclusively copies it to `OUTPUT_DIR`. It removes only the newly downloaded source after that copy succeeds. Existing Downloads files, incomplete transfers, symlinks, corrupt archives, and existing output files are never accepted or overwritten.
+
+An optional authorized installer cache remains available at `<CUBECLT_INSTALLER_CACHE_DIR>/<version>/stm32cubeclt_<version>-Lin-x86_64.sh.zip`. The workflow validates cached ZIPs before transferring a short-lived GitHub Actions artifact to the hosted Linux build runner. The installer uses the vendor's license-acceptance option; account access or a cached file alone does not establish permission to install or distribute it.
 
 ## Rollback retention limits
 

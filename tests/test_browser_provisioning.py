@@ -9,7 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 class BrowserProvisioningTests(unittest.TestCase):
     def test_production_jobs_share_install_and_launch_cache(self):
         for workflow, jobs in {
-            'build-all-versions.yml': ['detect-versions', 'download-installers'],
+            'build-all-versions.yml': ['detect-versions'],
             'check-new-version.yml': ['check-new-version'],
             'update-documentation.yml': ['update-versions'],
         }.items():

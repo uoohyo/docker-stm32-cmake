@@ -10,14 +10,18 @@ function stopped(message) {
 
 // The metadata path identifies the installer. ST's own frontend, not this
 // downloader, supplies its session-dependent request parameters.
-function matchesDownloadTarget(value, expected) {
+function matchesDownloadTarget(value, expected, version) {
   try {
     const actual = new URL(value);
-    const target = new URL(expected);
-    return actual.origin === 'https://www.st.com' && !actual.username && !actual.password &&
-      actual.pathname === '/bin/st/s3-software-download' &&
-      actual.searchParams.getAll('s3url').length === 1 &&
-      actual.searchParams.get('s3url') === target.searchParams.get('s3url');
+    if (actual.origin !== 'https://www.st.com' || actual.username || actual.password ||
+        actual.pathname !== '/bin/st/s3-software-download' ||
+        actual.searchParams.getAll('s3url').length !== 1) return false;
+    const resource = actual.searchParams.get('s3url');
+    if (expected && resource !== new URL(expected).searchParams.get('s3url')) return false;
+    if (!/^\d+\.\d+\.\d+$/.test(version || '')) return false;
+    const escaped = version.replaceAll('.', '\\.');
+    const productVersion = version.replaceAll('.', '-');
+    return new RegExp(`^publish/STM32CubeCLT-Lnx(?:-v${productVersion})?/${escaped}/en/(?:st-)?stm32cubeclt_${escaped}[_-][A-Za-z0-9_.-]+\\.sh\\.zip$`).test(resource);
   } catch { return false; }
 }
 
@@ -44,6 +48,14 @@ function wrongProductReturn(location, version) {
     if (!url.pathname.includes('.product=') && !url.pathname.includes('.version=')) return false;
     return !url.pathname.endsWith(`.product=STM32CubeCLT-Lnx.version=${version}.html`);
   } catch { return false; }
+}
+
+function readDownloadEvent() {
+  // ST retains the announced transfer after its temporary iframe disappears.
+  const event = window.STFED?.getSoftware?._state?.dlEvents?.start;
+  if (typeof event?.downloadPath !== 'string' || !event.downloadPath || typeof event.version !== 'string') return null;
+  try { return { url: new URL(event.downloadPath, location.href).href, version: event.version }; }
+  catch { return null; }
 }
 
 // Runs in the page and returns booleans only. Visible controls/dialogs, not
@@ -96,4 +108,4 @@ async function waitForOfficialDownload(page, state, { version, timeout = 120000,
   throw stopped('Official ST download did not start within the frontend initialization window; no bare URL fallback or automatic login retry');
 }
 
-module.exports = { stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, wrongProductReturn, readFlowSignals, assertFlowState, waitForOfficialDownload };
+module.exports = { readDownloadEvent, stopped, matchesDownloadTarget, expectedFilename, navigationResponseDiagnostic, wrongProductReturn, readFlowSignals, assertFlowState, waitForOfficialDownload };
