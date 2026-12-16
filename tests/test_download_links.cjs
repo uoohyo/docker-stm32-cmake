@@ -217,6 +217,23 @@ test('retained official download event binds a transient transfer to its version
   assert.equal(matchesDownloadTarget(read({ downloadPath: 'https://evil.example/file.zip', version }).url, null, version), false);
   assert.equal(matchesDownloadTarget(event.url, null, '1.23.0'), false);
 });
+
+test('version-suffixed Linux product paths require matching namespace, directory, and filename', () => {
+  const resource = 'publish/STM32CubeCLT-Lnx-v1-23-0/1.23.0/en/stm32cubeclt_1.23.0-Lin-x86_64.sh.zip';
+  const target = `https://www.st.com/bin/st/s3-software-download?s3url=${resource}`;
+  assert.ok(matchesDownloadTarget(target, null, '1.23.0'));
+  for (const changed of [target.replace('-v1-23-0', '-v1-22-0'),
+    target.replace('/1.23.0/', '/1.22.0/'), target.replace('_1.23.0-', '_1.22.0-'),
+    target.replace('CubeCLT-Lnx-', 'CubeCLT-Win-')]) {
+    assert.equal(matchesDownloadTarget(changed, null, '1.23.0'), false);
+    assert.equal(matchesDownloadTarget(changed, changed, '1.23.0'), false);
+  }
+  assert.equal(matchesDownloadTarget(target, target.replace('-v1-23-0', ''), '1.23.0'), false);
+  const cas = 'https://www.st.com/cas/login?service=' + encodeURIComponent('https://www.st.com/en/development-tools/stm32cubeclt.license=1.product=STM32CubeCLT-Lnx.version=1.23.0.html');
+  const row = `<a data-download-path="${target.slice('https://www.st.com'.length)}" data-reg-required-link-path="${cas}">Download</a>`;
+  assert.equal(parseVersionInfo(row, '1.23.0').downloadUrl, target);
+  assert.throws(() => parseVersionInfo(row.replace('_1.23.0-', '_1.22.0-'), '1.23.0'), /Download path not found/);
+});
 test('encrypted metadata allows only the requested official Linux installer after frontend resolution', () => {
   const target = `https://www.st.com${download}`;
   assert.ok(matchesDownloadTarget(`${target}&token=private`, null, version));
@@ -230,10 +247,11 @@ test('encrypted metadata allows only the requested official Linux installer afte
 });
 test('binds browser-generated download requests to exact metadata target without reading session values', () => {
   const target = `https://www.st.com${download}`;
-  assert.ok(matchesDownloadTarget(`${target}&token=private&guest=false&email=private&marker=private`, target));
+  assert.ok(matchesDownloadTarget(`${target}&token=private&guest=false&email=private&marker=private`, target, version));
+  assert.equal(matchesDownloadTarget(target, target), false);
   for (const candidate of [target.replace(version, '1.21.0'), target.replace('Lnx', 'Win'),
     target.replace('www.st.com', 'evil.example'), `${target}&s3url=other`, target.replace('https:', 'http:')]) {
-    assert.equal(matchesDownloadTarget(candidate, target), false);
+    assert.equal(matchesDownloadTarget(candidate, target, version), false);
   }
   assert.equal(expectedFilename(target), `stm32cubeclt_${version}-Lin-x86_64.sh.zip`);
   assert.throws(() => expectedFilename('https://www.st.com/?s3url=bad%22.sh.zip'));

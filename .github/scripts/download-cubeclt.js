@@ -180,24 +180,6 @@ async function main() {
         downloads.push({ url: event.url });
       }
       if (downloads.length) {
-        if (!downloads.every(item => matchesDownloadTarget(item.url, info.downloadUrl, version))) {
-          console.error(JSON.stringify({ rejectedTargets: downloads.map(item => {
-            const target = new URL(item.url);
-            const filename = target.pathname.split('/').at(-1);
-            const resource = target.searchParams.get('s3url') || '';
-            return { ...pageRouteDiagnostic(item.url),
-              endpoint: /^\/bin\/st\/[a-z0-9-]+$/.test(target.pathname) ? target.pathname : 'other',
-              publicFilename: /^(?:st-)?stm32cubeclt_[0-9.]+[_-][A-Za-z0-9_.-]+\.sh\.zip$/.test(filename) ? filename : null,
-              queryKeys: [...target.searchParams.keys()].filter(key => /^[a-zA-Z0-9]{1,32}$/.test(key)),
-              s3ResourcePresent: Boolean(resource),
-              s3ResourceIsLinux: resource.startsWith('publish/STM32CubeCLT-Lnx/'),
-              s3ResourceEncoded: /%[0-9A-Fa-f]{2}/.test(resource),
-              s3ResourceSegments: resource.split('/').map(segment =>
-                /^(?:publish|en|STM32CubeCLT[A-Za-z0-9_-]*|[0-9]+\.[0-9]+\.[0-9]+)$/.test(segment) ? segment : `redacted:${segment.length}`),
-              s3PublicFilename: /^(?:st-)?stm32cubeclt_[0-9.]+[_-][A-Za-z0-9_.-]+\.sh\.zip$/.test(resource.split('/').at(-1)) ? resource.split('/').at(-1) : null,
-              requestedVersionInPath: target.pathname.includes(`/${version}/`) };
-          }) }));
-        }
         assert.ok(downloads.every(item => matchesDownloadTarget(item.url, info.downloadUrl, version)), 'ST requested a different installer target');
         assert.ok(downloads.every(item => !item.status || item.status < 400), 'ST rejected the installer download');
         const filename = expectedFilename(downloads[0].url);

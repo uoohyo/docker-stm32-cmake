@@ -17,10 +17,11 @@ function matchesDownloadTarget(value, expected, version) {
         actual.pathname !== '/bin/st/s3-software-download' ||
         actual.searchParams.getAll('s3url').length !== 1) return false;
     const resource = actual.searchParams.get('s3url');
-    if (expected) return resource === new URL(expected).searchParams.get('s3url');
+    if (expected && resource !== new URL(expected).searchParams.get('s3url')) return false;
     if (!/^\d+\.\d+\.\d+$/.test(version || '')) return false;
     const escaped = version.replaceAll('.', '\\.');
-    return new RegExp(`^publish/STM32CubeCLT-Lnx/${escaped}/en/(?:st-)?stm32cubeclt_${escaped}[_-][A-Za-z0-9_.-]+\\.sh\\.zip$`).test(resource);
+    const productVersion = version.replaceAll('.', '-');
+    return new RegExp(`^publish/STM32CubeCLT-Lnx(?:-v${productVersion})?/${escaped}/en/(?:st-)?stm32cubeclt_${escaped}[_-][A-Za-z0-9_.-]+\\.sh\\.zip$`).test(resource);
   } catch { return false; }
 }
 
