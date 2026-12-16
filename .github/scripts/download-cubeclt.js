@@ -17,6 +17,20 @@ const username = process.env.ST_USERNAME;
 const password = process.env.ST_PASSWORD;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+async function readPageState(read, listTabs, version) {
+  const trusted = url => isTrustedNavigationUrl(url) && !wrongProductReturn(url, version);
+  let state;
+  try { state = await read(); }
+  catch {
+    const tabs = await listTabs();
+    assert.ok(tabs.length > 0 && tabs.every(tab => trusted(tab.url)), 'Safari left the trusted download flow');
+    console.error('Safari page context unavailable; waiting within the download deadline');
+    return null;
+  }
+  assert.ok(trusted(state.url), 'Safari left the trusted download flow');
+  return state;
+}
+
 function acceptInstaller(file, outputDirectory) {
   assert.ok(!fs.existsSync(`${file}.download`), 'Installer transfer is incomplete');
   const stat = fs.lstatSync(file);
@@ -85,7 +99,11 @@ async function main() {
     catch { throw new Error('Safari returned an invalid tool response'); }
   };
   const evaluate = async expression => decode(await tool('evaluate_javascript', { expression }));
-  const snapshot = () => evaluate(`return {url:location.href, ready:document.readyState, signals:(${readFlowSignals})()};`);
+  const readSnapshot = () => evaluate(`return {url:location.href, ready:document.readyState, signals:(${readFlowSignals})()};`);
+  // Retry only read-only observations after submission, never credential actions.
+  const snapshot = () => submitted
+    ? readPageState(readSnapshot, async () => decode(await tool('list_tabs')), version)
+    : readSnapshot();
   const reportNetwork = async () => {
     const report = decode(await tool('list_network_requests', { filter: { url_substring: 'st.com' } }));
     const requests = report.requests.filter(item => isTrustedNavigationUrl(item.url));
@@ -156,6 +174,7 @@ async function main() {
     let returnedToProduct = false;
     while (Date.now() < postDeadline) {
       const state = await snapshot();
+      if (!state) { await pause(500); continue; }
       assert.ok(isTrustedNavigationUrl(state.url) && !wrongProductReturn(state.url, version), 'ST left the requested official flow');
       if (state.signals.challenge || state.signals.consent || state.signals.accountAction) {
         console.error(JSON.stringify({ ...pageRouteDiagnostic(state.url), signals: state.signals }));
@@ -190,6 +209,7 @@ async function main() {
         const deadline = Date.now() + 20 * 60 * 1000;
         while (Date.now() < deadline) {
           const current = await snapshot();
+          if (!current) { await pause(10000); continue; }
           assert.ok(isTrustedNavigationUrl(current.url) && !wrongProductReturn(current.url, version), 'ST left the requested official flow');
           assert.ok(!current.signals.consent && !current.signals.challenge && !current.signals.accountAction &&
             !current.signals.usernameInput && !current.signals.passwordInput, 'ST interaction is required');
@@ -232,7 +252,7 @@ async function main() {
   }
 }
 
-module.exports = { acceptInstaller };
+module.exports = { acceptInstaller, readPageState };
 if (require.main === module) {
   main().catch(error => { console.error(error.message); process.exitCode = 1; });
 }
