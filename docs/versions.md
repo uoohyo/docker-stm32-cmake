@@ -2,7 +2,7 @@
 
 This page lists all available STM32CubeCLT versions and their Docker image availability.
 
-**Last verified:** 2026-12-19 11:00:28 UTC
+**Last verified:** 2026-12-20 03:33:23 UTC
 
 Discovery source: [ST version inventory](https://www.st.com/en/development-tools/stm32cubeclt.html). Availability source: the complete Docker Hub tag listing fetched during this update. Discovery does not imply a successful build. An `available` row means the version tag was observed in the registry; it does not replace image pull or tool execution verification.
 
